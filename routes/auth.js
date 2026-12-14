@@ -111,15 +111,14 @@ router.delete("/users/:id", async (req, res) => {
 });
 
 router.post("/login", async (req, res) => {
-  const { role, full_name, secret_password } = req.body;
-  console.log("Login attempt:", { role, full_name });
+  const { role, secret_password } = req.body;
+  console.log("Login attempt:", { role });
 
   try {
     const { data, error } = await supabase
       .from("login_details")
       .select("*")
       .eq("role", role)
-      .eq("full_name", full_name)
       .eq("secret_password", secret_password)
       .single();
 
@@ -127,7 +126,7 @@ router.post("/login", async (req, res) => {
       console.error("Supabase error during login:", error.message);
       return res.status(401).json({ 
         success: false, 
-        message: "Invalid credentials. Please check your role, full name, and secret password." 
+        message: "Invalid credentials. Please check your role and secret password." 
       });
     }
 
@@ -135,7 +134,7 @@ router.post("/login", async (req, res) => {
       console.log("No user found with matching credentials");
       return res.status(401).json({ 
         success: false, 
-        message: "Invalid credentials. Please check your role, full name, and secret password." 
+        message: "Invalid credentials. Please check your role and secret password." 
       });
     }
 
