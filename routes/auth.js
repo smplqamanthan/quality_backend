@@ -2,6 +2,20 @@ import express from "express";
 import { supabase } from "../supabase/client.js";
 
 const router = express.Router();
+const PAGE_PERMISSION_KEYS = [
+  "home",
+  "container-stuffing",
+  "cotton",
+  "cotton-mixing",
+  "cotton-planning",
+  "cotton-distribution",
+  "indian-cotton-management",
+  "complaint",
+  "dispatch",
+  "dispatch-results",
+  "yarn-realization",
+  "uster-report"
+];
 
 router.get("/login-names", async (req, res) => {
   try {
@@ -39,11 +53,22 @@ router.get("/users", async (req, res) => {
 
 // POST create user
 router.post("/users", async (req, res) => {
-  const { role, full_name, secret_password, work_details } = req.body;
+  const { role, full_name, secret_password, work_details, page_permissions } = req.body;
+  const requestedPages = role === "Admin" ? PAGE_PERMISSION_KEYS : (page_permissions ?? []);
+  if (!Array.isArray(requestedPages) || requestedPages.some(page => !PAGE_PERMISSION_KEYS.includes(page))) {
+    return res.status(400).json({ success: false, message: "Invalid page permissions" });
+  }
+
   try {
     const { data, error } = await supabase
       .from("login_details")
-      .insert([{ role, full_name, secret_password, work_details }])
+      .insert([{
+        role,
+        full_name,
+        secret_password,
+        work_details,
+        page_permissions: [...new Set(requestedPages)]
+      }])
       .select()
       .single();
 
@@ -58,11 +83,23 @@ router.post("/users", async (req, res) => {
 // PUT update user
 router.put("/users/:id", async (req, res) => {
   const { id } = req.params;
-  const { role, full_name, secret_password, work_details } = req.body;
+  const { role, full_name, secret_password, work_details, page_permissions } = req.body;
+  const requestedPages = role === "Admin" ? PAGE_PERMISSION_KEYS : (page_permissions ?? []);
+  if (!Array.isArray(requestedPages) || requestedPages.some(page => !PAGE_PERMISSION_KEYS.includes(page))) {
+    return res.status(400).json({ success: false, message: "Invalid page permissions" });
+  }
+
   try {
     const { data, error } = await supabase
       .from("login_details")
-      .update({ role, full_name, secret_password, work_details, updated_at: new Date().toISOString() })
+      .update({
+        role,
+        full_name,
+        secret_password,
+        work_details,
+        page_permissions: [...new Set(requestedPages)],
+        updated_at: new Date().toISOString()
+      })
       .eq("id", id)
       .select()
       .single();
@@ -138,35 +175,22 @@ router.post("/login", async (req, res) => {
       });
     }
 
-    console.log("Login successful for user:", data.id);
-    const userToReinsert = { 
-      role: data.role, 
-      full_name: data.full_name, 
-      secret_password: data.secret_password,
-      last_login: new Date().toISOString(),
-      work_details: data.work_details 
-    };
-
-    // Delete existing user info and write new info as requested
-    await supabase
+    const { data: updatedUser, error: updateError } = await supabase
       .from("login_details")
-      .delete()
-      .eq("id", data.id);
-
-    const { data: newData, error: insertError } = await supabase
-      .from("login_details")
-      .insert([userToReinsert])
-      .select()
+      .update({ last_login: new Date().toISOString() })
+      .eq("id", data.id)
+      .select("id, full_name, role, page_permissions")
       .single();
 
-    if (insertError) throw insertError;
+    if (updateError) throw updateError;
 
     res.json({
       success: true,
       user: {
-        id: newData.id,
-        full_name: newData.full_name,
-        role: newData.role
+        id: updatedUser.id,
+        full_name: updatedUser.full_name,
+        role: updatedUser.role,
+        page_permissions: updatedUser.page_permissions ?? []
       }
     });
   } catch (err) {
