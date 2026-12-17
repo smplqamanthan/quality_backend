@@ -1,0 +1,146 @@
+const NUMERIC_HVI_COLUMNS = ["LEN", "UNF", "STR", "ELG", "SCI", "SFI", "MIC", "Rd", "B"];
+
+function isBlank(value) {
+  return value === null || value === undefined || (typeof value === "string" && value.trim() === "");
+}
+
+function roundToTwoDecimals(value) {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function parseBaleSerial(value) {
+  if (typeof value === "number") {
+    return Number.isInteger(value) && value >= 1 && value <= 30 ? value : null;
+  }
+
+  const text = String(value ?? "").trim();
+  const directNumber = Number(text);
+  if (text && Number.isInteger(directNumber)) {
+    return directNumber >= 1 && directNumber <= 30 ? directNumber : null;
+  }
+
+  const fraction = /^(\d+)\s*\/\s*\d+$/.exec(text);
+  if (fraction) {
+    const serial = Number(fraction[1]);
+    return serial >= 1 && serial <= 30 ? serial : null;
+  }
+
+  const numericParts = text.match(/\d+/g);
+  if (!numericParts?.length) return null;
+  const serial = Number(numericParts[numericParts.length - 1]);
+  return Number.isSafeInteger(serial) && serial >= 1 && serial <= 30 ? serial : null;
+}
+
+function aggregateReadings(readings) {
+  const values = {};
+
+  for (const column of NUMERIC_HVI_COLUMNS) {
+    const readingsForColumn = readings
+      .map((reading) => reading[column])
+      .filter((value) => typeof value === "number" && Number.isFinite(value));
+    if (readingsForColumn.length === 0) continue;
+
+    const mean = readingsForColumn.reduce((sum, value) => sum + value, 0) / readingsForColumn.length;
+    values[column] = roundToTwoDecimals(mean);
+
+    if (column === "MIC" && mean !== 0) {
+      const variance = readingsForColumn.reduce((sum, value) => sum + ((value - mean) ** 2), 0) / readingsForColumn.length;
+      values["MIC CV%"] = roundToTwoDecimals((Math.sqrt(variance) / mean) * 100);
+    }
+  }
+
+  const colorGrades = new Map();
+  for (const reading of readings) {
+    const colorGrade = reading.CG;
+    if (isBlank(colorGrade)) continue;
+    const key = String(colorGrade).trim().toLowerCase();
+    const existing = colorGrades.get(key);
+    colorGrades.set(key, {
+      value: existing?.value ?? String(colorGrade).trim(),
+      count: (existing?.count ?? 0) + 1
+    });
+  }
+  const mostFrequentColorGrade = [...colorGrades.values()].sort((left, right) =>
+    right.count - left.count || left.value.localeCompare(right.value, undefined, { numeric: true, sensitivity: "base" })
+  )[0];
+  if (mostFrequentColorGrade) values.CG = mostFrequentColorGrade.value;
+
+  const testingDates = readings
+    .map((reading) => reading["Testing Date"])
+    .filter((value) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value))
+    .sort();
+  if (testingDates.length > 0) values["Testing Date"] = testingDates[0];
+
+  return values;
+}
+
+export function extractIndianCottonHviBargainNo(lotId) {
+  const match = /(?:^|[^A-Za-z0-9])(0?(?:2[5-9]|30)[A-Za-z0-9]*)/.exec(String(lotId ?? "").trim());
+  return match?.[1] || null;
+}
+
+export function canonicalIndianCottonHviBargainNo(bargainNo) {
+  return bargainNo.startsWith("0") ? bargainNo.slice(1) : bargainNo;
+}
+
+export function indianCottonHviBargainNoVariants(bargainNo) {
+  const canonical = canonicalIndianCottonHviBargainNo(bargainNo);
+  return [...new Set([bargainNo, canonical, `0${canonical}`])];
+}
+
+export function groupIndianCottonHviReadings(rows) {
+  const groups = new Map();
+  const invalidLotIds = [];
+  const invalidBaleIds = [];
+
+  rows.forEach((row) => {
+    const bargainNo = extractIndianCottonHviBargainNo(row.lotId);
+    if (!bargainNo) {
+      invalidLotIds.push({ row: row.rowNumber, lotId: String(row.lotId ?? "").trim() });
+      return;
+    }
+
+    const serial = parseBaleSerial(row.baleId);
+    if (serial === null) {
+      invalidBaleIds.push({
+        row: row.rowNumber,
+        lotId: String(row.lotId ?? "").trim(),
+        baleId: String(row.baleId ?? "").trim()
+      });
+      return;
+    }
+
+    const canonicalBargainNo = canonicalIndianCottonHviBargainNo(bargainNo);
+    let group = groups.get(canonicalBargainNo);
+    if (!group) {
+      group = { bargainNo, runs: [[]] };
+      groups.set(canonicalBargainNo, group);
+    } else if (serial === 1 && group.runs[group.runs.length - 1].length > 0) {
+      group.runs.push([]);
+    }
+
+    group.runs[group.runs.length - 1].push(row.values);
+  });
+
+  const batches = [];
+  for (const [canonicalBargainNo, group] of groups) {
+    group.runs.forEach((readings, index) => {
+      const values = aggregateReadings(readings);
+      if (Object.keys(values).length === 0) return;
+      batches.push({
+        bargainNo: group.bargainNo,
+        canonicalBargainNo,
+        runNumber: index + 1,
+        values
+      });
+    });
+  }
+
+  return { batches, invalidLotIds, invalidBaleIds };
+}
+
+export function indianCottonHviResultsMatch(left, right) {
+  const leftEntries = Object.entries(left).sort(([leftKey], [rightKey]) => leftKey.localeCompare(rightKey));
+  const rightEntries = Object.entries(right).sort(([leftKey], [rightKey]) => leftKey.localeCompare(rightKey));
+  return JSON.stringify(leftEntries) === JSON.stringify(rightEntries);
+}

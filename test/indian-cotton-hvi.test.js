@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  extractIndianCottonHviBargainNo,
+  groupIndianCottonHviReadings,
+  indianCottonHviResultsMatch,
+  indianCottonHviBargainNoVariants
+} from "../utils/indian-cotton-hvi.js";
+
+test("extracts allowed alphanumeric bargain tokens from LotID", () => {
+  assert.equal(extractIndianCottonHviBargainNo("VFB_S-6 PCP_25GJ235074"), "25GJ235074");
+  assert.equal(extractIndianCottonHviBargainNo("VFB_S-6 PCP_025GJ235074"), "025GJ235074");
+  assert.equal(extractIndianCottonHviBargainNo("VFB_S-6 PCP_24GJ235074"), null);
+  assert.deepEqual(indianCottonHviBargainNoVariants("25GJ235074"), ["25GJ235074", "025GJ235074"]);
+});
+
+test("averages readings per BaleID reset and computes population MIC CV%", () => {
+  const { batches, invalidLotIds, invalidBaleIds } = groupIndianCottonHviReadings([
+    {
+      rowNumber: 2,
+      lotId: "VFB_S-6 PCP_25GJ235074",
+      baleId: "1/2",
+      values: { LEN: 28, SCI: 13, MIC: 4, CG: "41-2", "Testing Date": "2026-03-05" }
+    },
+    {
+      rowNumber: 3,
+      lotId: "VFB_S-6 PCP_25GJ235074",
+      baleId: "2/2",
+      values: { LEN: 32, SCI: 17, MIC: 6, CG: "31-1", "Testing Date": "2026-03-04" }
+    },
+    {
+      rowNumber: 4,
+      lotId: "VFB_S-6 PCP_25GJ235074",
+      baleId: "1/2",
+      values: { LEN: 30, SCI: 19, MIC: 5, CG: "31-2", "Testing Date": "2026-03-03" }
+    },
+    {
+      rowNumber: 5,
+      lotId: "VFB_S-6 PCP_25GJ235074",
+      baleId: "2/2",
+      values: { LEN: 34, SCI: 23, MIC: 7, CG: "31-2", "Testing Date": "2026-03-02" }
+    }
+  ]);
+
+  assert.deepEqual(invalidLotIds, []);
+  assert.deepEqual(invalidBaleIds, []);
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches[0].values, {
+    LEN: 30,
+    SCI: 15,
+    MIC: 5,
+    "MIC CV%": 20,
+    CG: "31-1",
+    "Testing Date": "2026-03-04"
+  });
+  assert.deepEqual(batches[1].values, {
+    LEN: 32,
+    SCI: 21,
+    MIC: 6,
+    "MIC CV%": 16.67,
+    CG: "31-2",
+    "Testing Date": "2026-03-02"
+  });
+});
+
+test("does not split a single batch when numeric BaleIDs are lexicographically sorted", () => {
+  const baleIds = Array.from({ length: 30 }, (_, index) => String(index + 1)).sort();
+  const { batches } = groupIndianCottonHviReadings(
+    baleIds.map((baleId, index) => ({
+      rowNumber: index + 2,
+      lotId: "VFB_S-6 PCP_26GJ200880",
+      baleId,
+      values: { LEN: Number(baleId) }
+    }))
+  );
+
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].values.LEN, 15.5);
+});
+
+test("compares aggregate results independent of object key order", () => {
+  assert.equal(indianCottonHviResultsMatch({ LEN: 30, MIC: 5 }, { MIC: 5, LEN: 30 }), true);
+  assert.equal(indianCottonHviResultsMatch({ LEN: 30 }, { LEN: 31 }), false);
+});
+
+test("chooses the most frequent color grade and rejects BaleID serials outside 1-30", () => {
+  const { batches, invalidBaleIds } = groupIndianCottonHviReadings([
+    { rowNumber: 2, lotId: "25GJ235074", baleId: 1, values: { CG: "31-2" } },
+    { rowNumber: 3, lotId: "25GJ235074", baleId: 2, values: { CG: "41-1" } },
+    { rowNumber: 4, lotId: "25GJ235074", baleId: 3, values: { CG: "31-2" } },
+    { rowNumber: 5, lotId: "25GJ235074", baleId: 31, values: { CG: "41-2" } }
+  ]);
+
+  assert.equal(batches[0].values.CG, "31-2");
+  assert.deepEqual(invalidBaleIds, [{ row: 5, lotId: "25GJ235074", baleId: "31" }]);
+});

@@ -1,5 +1,12 @@
 import express from "express";
 import { supabase } from "../supabase/client.js";
+import {
+  canonicalIndianCottonHviBargainNo,
+  extractIndianCottonHviBargainNo,
+  groupIndianCottonHviReadings,
+  indianCottonHviBargainNoVariants,
+  indianCottonHviResultsMatch
+} from "../utils/indian-cotton-hvi.js";
 
 const router = express.Router();
 
@@ -49,6 +56,110 @@ const indianCottonColumns = [
   "Afis Testing   Date",
   "Supplier"
 ];
+
+const indianCottonReportFilterColumns = [
+  "BARGAINNO",
+  "Category",
+  "Category Type",
+  "STATION",
+  "Arrival date",
+  "Godwn",
+  "Lotno",
+  "Remarks",
+  "Remark 2",
+  "Unit",
+  "Supplier",
+  "Afis Testing   Date"
+];
+
+const indianCottonReportNumericFilterColumns = new Set([
+  "Probe Moisture",
+  "MC",
+  "TRASH%",
+  "SCI",
+  "MIC",
+  "MIC CV%",
+  "LEN",
+  "UNF",
+  "SFI",
+  "STR",
+  "ELG",
+  "Rd",
+  "B",
+  "CSP",
+  "NEP CNT/G",
+  "NEP(UM)",
+  "SCN CNT/G",
+  "SCN(UM)",
+  "SFC(W)",
+  "UQL",
+  "L(N)",
+  "SFC(N)",
+  "FINE",
+  "IFC%",
+  "MAT RATIO"
+]);
+
+const parseIndianCottonReportFilters = (query) => {
+  let filters = {};
+  let numericFilters = {};
+
+  if (query.filters !== undefined) {
+    if (typeof query.filters !== "string") return { error: "Report filters must be a JSON object." };
+    try {
+      filters = JSON.parse(query.filters);
+    } catch {
+      return { error: "Report filters must be valid JSON." };
+    }
+    if (!filters || typeof filters !== "object" || Array.isArray(filters)) {
+      return { error: "Report filters must be a JSON object." };
+    }
+    if (Object.entries(filters).some(([column, values]) =>
+      !indianCottonReportFilterColumns.includes(column) ||
+      !Array.isArray(values) ||
+      values.some((value) => typeof value !== "string")
+    )) {
+      return { error: "One or more Indian cotton report filters are invalid." };
+    }
+  }
+
+  if (query.numericFilters !== undefined) {
+    if (typeof query.numericFilters !== "string") return { error: "Numeric report filters must be a JSON object." };
+    try {
+      numericFilters = JSON.parse(query.numericFilters);
+    } catch {
+      return { error: "Numeric report filters must be valid JSON." };
+    }
+    if (!numericFilters || typeof numericFilters !== "object" || Array.isArray(numericFilters)) {
+      return { error: "Numeric report filters must be a JSON object." };
+    }
+    const allowedOperators = new Set(["gte", "gt", "lt", "lte"]);
+    if (Object.entries(numericFilters).some(([column, filter]) =>
+      !indianCottonReportNumericFilterColumns.has(column) ||
+      !filter ||
+      typeof filter !== "object" ||
+      Array.isArray(filter) ||
+      !allowedOperators.has(filter.operator) ||
+      typeof filter.value !== "number" ||
+      !Number.isFinite(filter.value)
+    )) {
+      return { error: "One or more numeric report filters are invalid." };
+    }
+  }
+
+  return { filters, numericFilters };
+};
+
+const applyIndianCottonReportFilters = (query, { filters, numericFilters }) => {
+  let filteredQuery = query;
+  for (const [column, values] of Object.entries(filters)) {
+    if (values.length > 0) filteredQuery = filteredQuery.in(column, values);
+  }
+  for (const [column, filter] of Object.entries(numericFilters)) {
+    filteredQuery = filteredQuery[filter.operator](column, filter.value);
+  }
+  return filteredQuery;
+};
 
 const indianCottonNumericColumns = new Set([
   "Original Stock",
@@ -148,8 +259,113 @@ const cottonSamplingHviColumns = [
   "Testing Date"
 ];
 
+const indianCottonHviImportColumns = [
+  ["UHML", "LEN"],
+  ["UI", "UNF"],
+  ["Strength", "STR"],
+  ["Elongation", "ELG"],
+  ["SCI", "SCI"],
+  ["SFI", "SFI"],
+  ["Mic", "MIC"],
+  ["Rd", "Rd"],
+  ["PlusB", "B"],
+  ["ColorGrade", "CG"],
+  ["Date", "Testing Date"]
+];
+const indianCottonHviImportChunkSize = 10;
+
 function isBlankIndianCottonValue(value) {
   return value === null || value === undefined || (typeof value === "string" && value.trim() === "");
+}
+
+function normalizeIndianCottonHviValues(values, rowNumber, includeMicCv = false) {
+  if (!values || typeof values !== "object" || Array.isArray(values)) {
+    throw new Error(`Row ${rowNumber}: HVI result values must be provided as an object.`);
+  }
+
+  const allowedColumns = new Set(indianCottonHviImportColumns.map(([, resultColumn]) => resultColumn));
+  if (includeMicCv) allowedColumns.add("MIC CV%");
+  const unknownColumn = Object.keys(values).find((column) => !allowedColumns.has(column));
+  if (unknownColumn) {
+    throw new Error(`Row ${rowNumber}: unsupported HVI result column "${unknownColumn}".`);
+  }
+
+  const normalizedValues = {};
+  for (const [column, value] of Object.entries(values)) {
+    if (isBlankIndianCottonValue(value)) continue;
+
+    if (indianCottonNumericColumns.has(column)) {
+      const numericValue = typeof value === "number" ? value : Number(value);
+      if (!Number.isFinite(numericValue)) {
+        throw new Error(`Row ${rowNumber}: "${column}" must be a valid number.`);
+      }
+      normalizedValues[column] = numericValue;
+    } else if (indianCottonDateColumns.has(column)) {
+      const dateValue = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
+        ? new Date(`${value}T00:00:00.000Z`)
+        : null;
+      if (!dateValue || Number.isNaN(dateValue.getTime()) || dateValue.toISOString().slice(0, 10) !== value) {
+        throw new Error(`Row ${rowNumber}: "${column}" must be a valid YYYY-MM-DD date.`);
+      }
+      normalizedValues[column] = value;
+    } else {
+      normalizedValues[column] = String(value).trim();
+    }
+  }
+
+  return normalizedValues;
+}
+
+async function findIndianCottonHviRows(bargainNumbers) {
+  const rowsByCanonicalBargainNo = new Map();
+  const uniqueBargainNumbers = [...new Set(bargainNumbers)];
+  const pageSize = indianCottonHviImportChunkSize;
+
+  for (let offset = 0; offset < uniqueBargainNumbers.length; offset += pageSize) {
+    const batch = uniqueBargainNumbers.slice(offset, offset + pageSize);
+    const bargainNoVariants = [...new Set(batch.flatMap(indianCottonHviBargainNoVariants))];
+    const { data, error } = await supabase
+      .from("indian_cotton_results")
+      .select("*")
+      .in("BARGAINNO", bargainNoVariants);
+    if (error) throw error;
+
+    for (const row of data) {
+      const bargainNo = extractIndianCottonHviBargainNo(String(row.BARGAINNO ?? ""));
+      if (!bargainNo) continue;
+
+      const canonicalBargainNo = canonicalIndianCottonHviBargainNo(bargainNo);
+      const matchingRows = rowsByCanonicalBargainNo.get(canonicalBargainNo) || [];
+      matchingRows.push(row);
+      rowsByCanonicalBargainNo.set(canonicalBargainNo, matchingRows);
+    }
+  }
+
+  return rowsByCanonicalBargainNo;
+}
+
+async function updateBlankIndianCottonHviValues(existing, values) {
+  const updateValues = {};
+  for (const [column, value] of Object.entries(values)) {
+    if (isBlankIndianCottonValue(existing[column])) updateValues[column] = value;
+  }
+  if (Object.keys(updateValues).length === 0) return false;
+
+  let updateQuery = supabase
+    .from("indian_cotton_results")
+    .update(updateValues)
+    .eq("BARGAINNO", existing.BARGAINNO);
+  for (const column of Object.keys(updateValues)) {
+    // The value was checked above; avoid PostgREST filter parsing the percent sign in this column name.
+    if (column === "MIC CV%") continue;
+    updateQuery = existing[column] === null || existing[column] === undefined
+      ? updateQuery.is(column, null)
+      : updateQuery.eq(column, existing[column]);
+  }
+
+  const { data, error } = await updateQuery.select('"BARGAINNO"');
+  if (error) throw error;
+  return Boolean(data && data.length > 0);
 }
 
 router.get("/indian-cotton-results/parameters", async (req, res) => {
@@ -344,6 +560,136 @@ router.put("/indian-cotton-results/pending/:status/:bargainNo", async (req, res)
     res.json({ success: true, data });
   } catch (err) {
     console.error("Indian cotton pending result update failed:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.get("/indian-cotton-results/report/filters", async (req, res) => {
+  const options = Object.fromEntries(indianCottonReportFilterColumns.map((column) => [column, new Set()]));
+  const pageSize = 1000;
+
+  try {
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase
+        .from("indian_cotton_results")
+        .select(indianCottonReportFilterColumns.map((column) => `"${column}"`).join(","))
+        .range(offset, offset + pageSize - 1);
+      if (error) throw error;
+
+      for (const row of data) {
+        for (const column of indianCottonReportFilterColumns) {
+          if (row[column] !== null && row[column] !== undefined && String(row[column]) !== "") {
+            options[column].add(String(row[column]));
+          }
+        }
+      }
+
+      if (data.length < pageSize) break;
+    }
+
+    res.json({
+      success: true,
+      data: Object.fromEntries(
+        Object.entries(options).map(([column, values]) => [
+          column,
+          [...values].sort((left, right) => left.localeCompare(right, undefined, { numeric: true, sensitivity: "base" }))
+        ])
+      )
+    });
+  } catch (err) {
+    console.error("Indian cotton report filter options fetch failed:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.get("/indian-cotton-results/report/parameter-summary", async (req, res) => {
+  const parsedFilters = parseIndianCottonReportFilters(req.query);
+  if (parsedFilters.error) {
+    return res.status(400).json({ success: false, error: parsedFilters.error });
+  }
+
+  const columns = [...indianCottonReportNumericFilterColumns];
+  const stats = Object.fromEntries(columns.map((column) => [
+    column,
+    { total: 0, count: 0, min: Infinity, max: -Infinity }
+  ]));
+  const pageSize = 1000;
+
+  try {
+    for (let offset = 0; ; offset += pageSize) {
+      const baseQuery = supabase
+        .from("indian_cotton_results")
+        .select(columns.map((column) => `"${column}"`).join(","));
+      const { data, error } = await applyIndianCottonReportFilters(baseQuery, parsedFilters)
+        .range(offset, offset + pageSize - 1);
+      if (error) throw error;
+
+      for (const row of data) {
+        for (const column of columns) {
+          const value = row[column];
+          if (value === null || value === undefined || value === "") continue;
+          const numericValue = Number(value);
+          if (!Number.isFinite(numericValue)) continue;
+          stats[column].total += numericValue;
+          stats[column].count += 1;
+          stats[column].min = Math.min(stats[column].min, numericValue);
+          stats[column].max = Math.max(stats[column].max, numericValue);
+        }
+      }
+
+      if (data.length < pageSize) break;
+    }
+
+    const data = Object.fromEntries(columns.map((column) => {
+      const columnStats = stats[column];
+      if (columnStats.count === 0) return [column, { average: null, min: null, max: null, range: null }];
+      return [column, {
+        average: columnStats.total / columnStats.count,
+        min: columnStats.min,
+        max: columnStats.max,
+        range: columnStats.max - columnStats.min
+      }];
+    }));
+
+    res.json({ success: true, columns, data });
+  } catch (err) {
+    console.error("Indian cotton parameter summary fetch failed:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.get("/indian-cotton-results/report", async (req, res) => {
+  const requestedPage = Number.parseInt(req.query.page, 10);
+  const requestedPageSize = Number.parseInt(req.query.pageSize, 10);
+  const page = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+  const pageSize = Number.isInteger(requestedPageSize) && requestedPageSize > 0
+    ? Math.min(requestedPageSize, 250)
+    : 100;
+  const start = (page - 1) * pageSize;
+  const parsedFilters = parseIndianCottonReportFilters(req.query);
+  if (parsedFilters.error) {
+    return res.status(400).json({ success: false, error: parsedFilters.error });
+  }
+
+  try {
+    const baseQuery = supabase
+      .from("indian_cotton_results")
+      .select(indianCottonColumns.map((column) => `"${column}"`).join(","), { count: "exact" });
+    const { data, error, count } = await applyIndianCottonReportFilters(baseQuery, parsedFilters)
+      .order("BARGAINNO", { ascending: true })
+      .range(start, start + pageSize - 1);
+    if (error) throw error;
+
+    res.json({
+      success: true,
+      data,
+      columns: indianCottonColumns,
+      page,
+      pageSize,
+      totalRows: count || 0
+    });
+  } catch (err) {
+    console.error("Indian cotton report fetch failed:", err);
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -719,6 +1065,185 @@ router.post("/indian-cotton-results/sync-arrivals", async (req, res) => {
         ? `Sync stopped after inserting ${inserted} bargains: ${err.message}`
         : err.message
     });
+  }
+});
+
+router.post("/indian-cotton-results/hvi-import", async (req, res) => {
+  const { rows } = req.body;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return res.status(400).json({ success: false, error: "No HVI import rows provided." });
+  }
+
+  let readings;
+  try {
+    readings = rows.map((row, rowIndex) => {
+      if (!row || typeof row !== "object" || Array.isArray(row)) {
+        throw new Error(`Row ${rowIndex + 2} must be an object.`);
+      }
+      return {
+        rowNumber: rowIndex + 2,
+        lotId: row.lotId,
+        baleId: row.baleId,
+        values: normalizeIndianCottonHviValues(row.values, rowIndex + 2)
+      };
+    });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
+
+  try {
+    const grouped = groupIndianCottonHviReadings(readings);
+    const rowsByBargainNo = new Map();
+    for (const batch of grouped.batches) {
+      let group = rowsByBargainNo.get(batch.canonicalBargainNo);
+      if (!group) {
+        group = { bargainNo: batch.bargainNo, options: [] };
+        rowsByBargainNo.set(batch.canonicalBargainNo, group);
+      }
+
+      const alreadyAdded = group.options.some((option) =>
+        indianCottonHviResultsMatch(option.values, batch.values)
+      );
+      if (!alreadyAdded) {
+        group.options.push({ runNumber: batch.runNumber, values: batch.values });
+      }
+    }
+
+    const importedGroups = [...rowsByBargainNo.entries()].map(([canonicalBargainNo, group]) => ({
+      bargainNo: group.bargainNo,
+      canonicalBargainNo,
+      values: group.options[0].values,
+      options: group.options,
+      hasDifferentResults: group.options.length > 1
+    }));
+    if (importedGroups.length > indianCottonHviImportChunkSize) {
+      return res.status(413).json({
+        success: false,
+        error: `HVI imports must be sent in batches of no more than ${indianCottonHviImportChunkSize} bargains.`
+      });
+    }
+
+    const existingRowsByBargainNo = await findIndianCottonHviRows(
+      importedGroups.map((group) => group.bargainNo)
+    );
+    const notFound = [];
+    const ambiguousBargains = [];
+    const duplicateCandidates = [];
+    let updated = 0;
+    let unchanged = 0;
+
+    for (const group of importedGroups) {
+      const matchingRows = existingRowsByBargainNo.get(group.canonicalBargainNo) || [];
+      if (matchingRows.length === 0) {
+        notFound.push(group.bargainNo);
+        continue;
+      }
+      if (matchingRows.length > 1) {
+        ambiguousBargains.push(group.bargainNo);
+        continue;
+      }
+
+      if (group.hasDifferentResults) {
+        duplicateCandidates.push({
+          bargainNo: group.bargainNo,
+          options: group.options
+        });
+        continue;
+      }
+
+      if (await updateBlankIndianCottonHviValues(matchingRows[0], group.values)) updated += 1;
+      else unchanged += 1;
+    }
+
+    res.json({
+      success: true,
+      updated,
+      unchanged,
+      notFound,
+      invalidLotIds: grouped.invalidLotIds,
+      invalidBaleIds: grouped.invalidBaleIds,
+      ambiguousBargains,
+      duplicateCandidates,
+      skippedRows: readings.filter((reading) => Object.keys(reading.values).length === 0).length
+    });
+  } catch (err) {
+    console.error("Indian cotton HVI import failed:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.post("/indian-cotton-results/hvi-import/resolve", async (req, res) => {
+  const { rows } = req.body;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return res.status(400).json({ success: false, error: "No selected HVI results were provided." });
+  }
+  if (rows.length > indianCottonHviImportChunkSize) {
+    return res.status(413).json({
+      success: false,
+      error: `HVI results must be resolved in batches of no more than ${indianCottonHviImportChunkSize} bargains.`
+    });
+  }
+
+  let selectedRows;
+  try {
+    const seenBargains = new Set();
+    selectedRows = rows.map((row, rowIndex) => {
+      if (!row || typeof row !== "object" || Array.isArray(row)) {
+        throw new Error(`Selection ${rowIndex + 1} must be an object.`);
+      }
+      const bargainNo = extractIndianCottonHviBargainNo(row.bargainNo);
+      if (!bargainNo) throw new Error(`Selection ${rowIndex + 1} has an invalid bargain number.`);
+
+      const canonicalBargainNo = canonicalIndianCottonHviBargainNo(bargainNo);
+      if (seenBargains.has(canonicalBargainNo)) {
+        throw new Error(`Bargain "${bargainNo}" was selected more than once.`);
+      }
+      seenBargains.add(canonicalBargainNo);
+
+      return {
+        bargainNo,
+        canonicalBargainNo,
+        values: normalizeIndianCottonHviValues(row.values, rowIndex + 1, true)
+      };
+    });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
+
+  try {
+    const existingRowsByBargainNo = await findIndianCottonHviRows(
+      selectedRows.map((row) => row.bargainNo)
+    );
+    const notFound = [];
+    const ambiguousBargains = [];
+    let updated = 0;
+    let unchanged = 0;
+
+    for (const row of selectedRows) {
+      const matchingRows = existingRowsByBargainNo.get(row.canonicalBargainNo) || [];
+      if (matchingRows.length === 0) {
+        notFound.push(row.bargainNo);
+        continue;
+      }
+      if (matchingRows.length > 1) {
+        ambiguousBargains.push(row.bargainNo);
+        continue;
+      }
+
+      if (await updateBlankIndianCottonHviValues(matchingRows[0], row.values)) updated += 1;
+      else unchanged += 1;
+    }
+
+    res.json({
+      success: true,
+      updated,
+      unchanged,
+      notFound,
+      ambiguousBargains
+    });
+  } catch (err) {
+    console.error("Indian cotton HVI duplicate resolution failed:", err);
+    res.status(500).json({ success: false, error: err.message });
   }
 });
 
