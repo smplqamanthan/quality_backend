@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  canonicalIndianCottonHviBargainNo,
   extractIndianCottonHviBargainNo,
   groupIndianCottonHviReadings,
   indianCottonHviResultsMatch,
@@ -12,6 +13,8 @@ test("extracts allowed alphanumeric bargain tokens from LotID", () => {
   assert.equal(extractIndianCottonHviBargainNo("VFB_S-6 PCP_025GJ235074"), "025GJ235074");
   assert.equal(extractIndianCottonHviBargainNo("VFB_S-6 PCP_24GJ235074"), null);
   assert.deepEqual(indianCottonHviBargainNoVariants("25GJ235074"), ["25GJ235074", "025GJ235074"]);
+  assert.equal(canonicalIndianCottonHviBargainNo("026GJ200928"), "26GJ200928");
+  assert.deepEqual(indianCottonHviBargainNoVariants("026GJ200928"), ["026GJ200928", "26GJ200928"]);
 });
 
 test("averages readings per BaleID reset and computes population MIC CV%", () => {

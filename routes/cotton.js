@@ -7,6 +7,7 @@ import {
   indianCottonHviBargainNoVariants,
   indianCottonHviResultsMatch
 } from "../utils/indian-cotton-hvi.js";
+import { getIndianCottonTrackerPeriod } from "../utils/indian-cotton-tracker.js";
 
 const router = express.Router();
 
@@ -159,6 +160,42 @@ const applyIndianCottonReportFilters = (query, { filters, numericFilters }) => {
     filteredQuery = filteredQuery[filter.operator](column, filter.value);
   }
   return filteredQuery;
+};
+
+const indianCottonTrendParameterColumns = [
+  "LEN",
+  "UNF",
+  "SCI",
+  "MIC",
+  "MIC CV%",
+  "STR",
+  "ELG",
+  "SFI",
+  "Rd",
+  "B",
+  "TRASH%",
+  "MC",
+  "Probe Moisture",
+  "NEP CNT/G",
+  "NEP(UM)",
+  "SCN CNT/G",
+  "SCN(UM)",
+  "SFC(W)",
+  "UQL",
+  "L(N)",
+  "SFC(N)",
+  "FINE",
+  "IFC%",
+  "MAT RATIO"
+];
+const indianCottonTrendCategoricalColumns = ["CG"];
+
+const indianCottonTrendGroupColumns = {
+  BARGAINNO: ["BARGAINNO"],
+  categoryType: ["Category", "Category Type"],
+  STATION: ["STATION"],
+  "Remark 2": ["Remark 2"],
+  Godwn: ["Godwn"]
 };
 
 const indianCottonNumericColumns = new Set([
@@ -367,6 +404,137 @@ async function updateBlankIndianCottonHviValues(existing, values) {
   if (error) throw error;
   return Boolean(data && data.length > 0);
 }
+
+async function findUniqueIndianCottonResult(bargainNo) {
+  const { data, error } = await supabase
+    .from("indian_cotton_results")
+    .select("*")
+    .in("BARGAINNO", indianCottonHviBargainNoVariants(bargainNo));
+  if (error) throw error;
+  if (!data || data.length === 0) return { data: null, duplicate: false };
+  if (data.length > 1) return { data: null, duplicate: true };
+  return { data: data[0], duplicate: false };
+}
+
+router.get("/indian-cotton-results/bargain/:bargainNo", async (req, res) => {
+  const bargainNo = String(req.params.bargainNo ?? "").trim();
+  if (!bargainNo) return res.status(400).json({ success: false, error: "BARGAINNO is required." });
+
+  try {
+    const result = await findUniqueIndianCottonResult(bargainNo);
+    if (result.duplicate) {
+      return res.status(409).json({ success: false, error: "Multiple result rows use this BARGAINNO; edit is unavailable until duplicates are resolved." });
+    }
+    if (!result.data) return res.status(404).json({ success: false, error: "BARGAINNO was not found in Indian Cotton Results." });
+    res.json({ success: true, data: result.data, columns: indianCottonColumns });
+  } catch (err) {
+    console.error("Indian cotton bargain details fetch failed:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.put("/indian-cotton-results/bargain/:bargainNo", async (req, res) => {
+  const bargainNo = String(req.params.bargainNo ?? "").trim();
+  const { values } = req.body;
+  if (!bargainNo) return res.status(400).json({ success: false, error: "BARGAINNO is required." });
+  if (!values || typeof values !== "object" || Array.isArray(values)) {
+    return res.status(400).json({ success: false, error: "Updated bargain values must be provided as an object." });
+  }
+  const entries = Object.entries(values);
+  if (entries.length === 0 || entries.some(([column]) => !indianCottonColumns.includes(column))) {
+    return res.status(400).json({ success: false, error: "One or more Indian cotton result columns are invalid." });
+  }
+
+  const normalizedValues = {};
+  for (const [column, value] of entries) {
+    if (column === "BARGAINNO" && isBlankIndianCottonValue(value)) {
+      return res.status(400).json({ success: false, error: "BARGAINNO cannot be blank." });
+    }
+    if (isBlankIndianCottonValue(value)) {
+      normalizedValues[column] = null;
+    } else if (indianCottonNumericColumns.has(column)) {
+      const numericValue = typeof value === "number" ? value : Number(value);
+      if (!Number.isFinite(numericValue)) {
+        return res.status(400).json({ success: false, error: `"${column}" must be a valid number.` });
+      }
+      normalizedValues[column] = numericValue;
+    } else if (indianCottonDateColumns.has(column)) {
+      const dateValue = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
+        ? new Date(`${value}T00:00:00.000Z`)
+        : null;
+      if (!dateValue || Number.isNaN(dateValue.getTime()) || dateValue.toISOString().slice(0, 10) !== value) {
+        return res.status(400).json({ success: false, error: `"${column}" must be a valid YYYY-MM-DD date.` });
+      }
+      normalizedValues[column] = value;
+    } else {
+      normalizedValues[column] = String(value).trim();
+    }
+  }
+
+  const updatedBargainNo = String(normalizedValues.BARGAINNO ?? bargainNo).trim();
+  if (!updatedBargainNo) {
+    return res.status(400).json({ success: false, error: "BARGAINNO cannot be blank." });
+  }
+
+  try {
+    const existing = await findUniqueIndianCottonResult(bargainNo);
+    if (existing.duplicate) {
+      return res.status(409).json({ success: false, error: "Multiple result rows use this BARGAINNO; edit is unavailable until duplicates are resolved." });
+    }
+    if (!existing.data) return res.status(404).json({ success: false, error: "BARGAINNO was not found in Indian Cotton Results." });
+
+    const storedBargainNo = String(existing.data.BARGAINNO);
+    if (
+      canonicalIndianCottonHviBargainNo(updatedBargainNo) !==
+      canonicalIndianCottonHviBargainNo(storedBargainNo)
+    ) {
+      const duplicate = await findUniqueIndianCottonResult(updatedBargainNo);
+      if (duplicate.data || duplicate.duplicate) {
+        return res.status(409).json({ success: false, error: `BARGAINNO "${updatedBargainNo}" already exists.` });
+      }
+    }
+
+    const { data, error } = await supabase
+      .from("indian_cotton_results")
+      .update(normalizedValues)
+      .eq("BARGAINNO", storedBargainNo)
+      .select("*")
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ success: false, error: "BARGAINNO was not found in Indian Cotton Results." });
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error("Indian cotton bargain update failed:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.delete("/indian-cotton-results/bargain/:bargainNo", async (req, res) => {
+  const bargainNo = String(req.params.bargainNo ?? "").trim();
+  if (!bargainNo) return res.status(400).json({ success: false, error: "BARGAINNO is required." });
+
+  try {
+    const existing = await findUniqueIndianCottonResult(bargainNo);
+    if (existing.duplicate) {
+      return res.status(409).json({ success: false, error: "Multiple result rows use this BARGAINNO; delete is unavailable until duplicates are resolved." });
+    }
+    if (!existing.data) return res.status(404).json({ success: false, error: "BARGAINNO was not found in Indian Cotton Results." });
+
+    const storedBargainNo = String(existing.data.BARGAINNO);
+    const { data, error } = await supabase
+      .from("indian_cotton_results")
+      .delete()
+      .eq("BARGAINNO", storedBargainNo)
+      .select('"BARGAINNO"')
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ success: false, error: "BARGAINNO was not found in Indian Cotton Results." });
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error("Indian cotton bargain delete failed:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
 
 router.get("/indian-cotton-results/parameters", async (req, res) => {
   const columns = ["BARGAINNO", "Category", "Category Type", ...indianCottonParameterColumns];
@@ -602,6 +770,483 @@ router.get("/indian-cotton-results/report/filters", async (req, res) => {
   }
 });
 
+router.get("/indian-cotton-results/trend-report", async (req, res) => {
+  const parsedFilters = parseIndianCottonReportFilters(req.query);
+  if (parsedFilters.error) {
+    return res.status(400).json({ success: false, error: parsedFilters.error });
+  }
+
+  const groupBy = typeof req.query.groupBy === "string" ? req.query.groupBy : "";
+  const groupColumns = indianCottonTrendGroupColumns[groupBy];
+  if (!groupColumns) {
+    return res.status(400).json({ success: false, error: "Select a valid first column for the trend report." });
+  }
+
+  const requestedPage = Number.parseInt(req.query.page, 10);
+  const requestedPageSize = Number.parseInt(req.query.pageSize, 10);
+  const page = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+  const pageSize = Number.isInteger(requestedPageSize) && requestedPageSize > 0
+    ? Math.min(requestedPageSize, 250)
+    : 100;
+  const sortBy = typeof req.query.sortBy === "string" ? req.query.sortBy : "firstColumn";
+  const sortDirection = typeof req.query.sortDirection === "string" ? req.query.sortDirection : "asc";
+  const allowedSortColumns = new Set([
+    "firstColumn",
+    "totalLots",
+    "totalBales",
+    ...indianCottonTrendParameterColumns,
+    ...indianCottonTrendCategoricalColumns
+  ]);
+  if (!allowedSortColumns.has(sortBy)) {
+    return res.status(400).json({ success: false, error: "Select a valid trend report sort column." });
+  }
+  if (sortDirection !== "asc" && sortDirection !== "desc") {
+    return res.status(400).json({ success: false, error: "Trend report sort direction must be asc or desc." });
+  }
+  const groups = new Map();
+  const queryColumns = [...new Set([
+    ...groupColumns,
+    "BARGAINNO",
+    "Original Stock",
+    ...indianCottonTrendCategoricalColumns,
+    ...indianCottonTrendParameterColumns
+  ])];
+  const fetchSize = 1000;
+
+  const getGroupValue = (row) => {
+    if (groupBy === "BARGAINNO") {
+      return canonicalIndianCottonHviBargainNo(String(row.BARGAINNO ?? "").trim());
+    }
+    if (groupBy === "categoryType") {
+      const category = isBlankIndianCottonValue(row.Category) ? "Uncategorized" : String(row.Category).trim();
+      const categoryType = isBlankIndianCottonValue(row["Category Type"])
+        ? "Unspecified"
+        : String(row["Category Type"]).trim();
+      return `${category} / ${categoryType}`;
+    }
+    const column = groupColumns[0];
+    return isBlankIndianCottonValue(row[column]) ? "Unspecified" : String(row[column]).trim();
+  };
+
+  try {
+    for (let offset = 0; ; offset += fetchSize) {
+      const baseQuery = supabase
+        .from("indian_cotton_results")
+        .select(queryColumns.map((column) => `"${column}"`).join(","));
+      const { data, error } = await applyIndianCottonReportFilters(baseQuery, parsedFilters)
+        .range(offset, offset + fetchSize - 1);
+      if (error) throw error;
+
+      for (const row of data) {
+        const bargainNo = String(row.BARGAINNO ?? "").trim();
+        if (!bargainNo) continue;
+
+        const firstColumn = getGroupValue(row);
+        const groupKey = groupBy === "BARGAINNO"
+          ? canonicalIndianCottonHviBargainNo(bargainNo)
+          : groupBy === "categoryType"
+            ? JSON.stringify([
+              isBlankIndianCottonValue(row.Category) ? "Uncategorized" : String(row.Category).trim(),
+              isBlankIndianCottonValue(row["Category Type"]) ? "Unspecified" : String(row["Category Type"]).trim()
+            ])
+            : firstColumn;
+        let group = groups.get(groupKey);
+        if (!group) {
+          group = {
+            firstColumn,
+            bargains: new Set(),
+            balesByBargain: new Map(),
+            categoricalValues: Object.fromEntries(indianCottonTrendCategoricalColumns.map((column) => [column, new Map()])),
+            parameters: Object.fromEntries(indianCottonTrendParameterColumns.map((column) => [
+              column,
+              { total: 0, count: 0 }
+            ]))
+          };
+          groups.set(groupKey, group);
+        }
+
+        const canonicalBargainNo = canonicalIndianCottonHviBargainNo(bargainNo);
+        group.bargains.add(canonicalBargainNo);
+        const originalStock = Number(row["Original Stock"]);
+        if (
+          !group.balesByBargain.has(canonicalBargainNo) &&
+          row["Original Stock"] !== null &&
+          row["Original Stock"] !== undefined &&
+          row["Original Stock"] !== "" &&
+          Number.isFinite(originalStock)
+        ) {
+          group.balesByBargain.set(canonicalBargainNo, originalStock);
+        }
+
+        for (const column of indianCottonTrendParameterColumns) {
+          const value = row[column];
+          if (value === null || value === undefined || value === "") continue;
+          const numericValue = Number(value);
+          if (!Number.isFinite(numericValue)) continue;
+          group.parameters[column].total += numericValue;
+          group.parameters[column].count += 1;
+        }
+        for (const column of indianCottonTrendCategoricalColumns) {
+          const value = row[column];
+          if (isBlankIndianCottonValue(value)) continue;
+          const normalizedValue = String(value).trim();
+          const valueCounts = group.categoricalValues[column];
+          valueCounts.set(normalizedValue, (valueCounts.get(normalizedValue) || 0) + 1);
+        }
+      }
+
+      if (data.length < fetchSize) break;
+    }
+
+    const allGroups = [...groups.values()]
+      .map((group) => ({
+        firstColumn: group.firstColumn,
+        totalLots: group.bargains.size,
+        totalBales: [...group.balesByBargain.values()].reduce((total, bales) => total + bales, 0),
+        averages: {
+          ...Object.fromEntries(indianCottonTrendParameterColumns.map((column) => {
+            const parameter = group.parameters[column];
+            return [column, parameter.count > 0 ? parameter.total / parameter.count : null];
+          })),
+          ...Object.fromEntries(indianCottonTrendCategoricalColumns.map((column) => {
+            const valueCounts = group.categoricalValues[column];
+            const mode = [...valueCounts.entries()].sort((left, right) =>
+              right[1] - left[1] ||
+              left[0].localeCompare(right[0], undefined, { numeric: true, sensitivity: "base" })
+            )[0]?.[0] ?? null;
+            return [column, mode];
+          }))
+        }
+      }))
+      .sort((left, right) => {
+        const leftValue = sortBy === "firstColumn"
+          ? left.firstColumn
+          : sortBy === "totalLots" || sortBy === "totalBales"
+            ? left[sortBy]
+            : left.averages[sortBy];
+        const rightValue = sortBy === "firstColumn"
+          ? right.firstColumn
+          : sortBy === "totalLots" || sortBy === "totalBales"
+            ? right[sortBy]
+            : right.averages[sortBy];
+
+        if (leftValue === null || leftValue === undefined) return rightValue === null || rightValue === undefined
+          ? left.firstColumn.localeCompare(right.firstColumn, undefined, { numeric: true, sensitivity: "base" })
+          : 1;
+        if (rightValue === null || rightValue === undefined) return -1;
+
+        const comparison = typeof leftValue === "number" && typeof rightValue === "number"
+          ? leftValue - rightValue
+          : String(leftValue).localeCompare(String(rightValue), undefined, { numeric: true, sensitivity: "base" });
+        if (comparison !== 0) return sortDirection === "asc" ? comparison : -comparison;
+        return left.firstColumn.localeCompare(right.firstColumn, undefined, { numeric: true, sensitivity: "base" });
+      });
+    const start = (page - 1) * pageSize;
+
+    res.json({
+      success: true,
+      data: allGroups.slice(start, start + pageSize),
+      columns: [...indianCottonTrendParameterColumns, ...indianCottonTrendCategoricalColumns],
+      page,
+      pageSize,
+      totalRows: allGroups.length
+    });
+  } catch (err) {
+    console.error("Indian cotton trend report fetch failed:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.get("/indian-cotton-results/testing-history", async (req, res) => {
+  const month = typeof req.query.month === "string" ? req.query.month : "";
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    return res.status(400).json({ success: false, error: "Select a valid month and year." });
+  }
+  const [year, monthNumber] = month.split("-").map(Number);
+  const monthStart = `${month}-01`;
+  const nextMonthStart = new Date(Date.UTC(year, monthNumber, 1)).toISOString().slice(0, 10);
+  const groupedLots = new Map();
+  const arrivalBargains = new Set();
+  const testedBargains = new Set();
+  const pageSize = 1000;
+
+  const normalizeDate = (value) => {
+    if (typeof value !== "string" || value.trim() === "") return null;
+    const trimmed = value.trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10);
+    const parsedDate = new Date(trimmed);
+    return Number.isNaN(parsedDate.getTime()) ? null : parsedDate.toISOString().slice(0, 10);
+  };
+  const getGroup = (date) => {
+    const key = date;
+    let group = groupedLots.get(key);
+    if (!group) {
+      group = { date, arrivalBargains: new Set(), testedBargains: new Set() };
+      groupedLots.set(key, group);
+    }
+    return group;
+  };
+
+  try {
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase
+        .from("cotton_arrival")
+        .select('"BARGAINNO", "Category", "Category Type", "Arrival date"')
+        .gte("Arrival date", monthStart)
+        .lt("Arrival date", nextMonthStart)
+        .range(offset, offset + pageSize - 1);
+      if (error) throw error;
+
+      for (const row of data) {
+        const bargainNo = String(row.BARGAINNO ?? "").trim();
+        const date = normalizeDate(row["Arrival date"]);
+        if (!bargainNo || !date) continue;
+
+        const identity = JSON.stringify([date, bargainNo]);
+        if (arrivalBargains.has(identity)) continue;
+        arrivalBargains.add(identity);
+        getGroup(date).arrivalBargains.add(bargainNo);
+      }
+
+      if (data.length < pageSize) break;
+    }
+
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase
+        .from("indian_cotton_results")
+        .select('"BARGAINNO", "Category", "Category Type", "Testing Date"')
+        .gte("Testing Date", monthStart)
+        .lt("Testing Date", nextMonthStart)
+        .range(offset, offset + pageSize - 1);
+      if (error) throw error;
+
+      for (const row of data) {
+        const bargainNo = String(row.BARGAINNO ?? "").trim();
+        const date = normalizeDate(row["Testing Date"]);
+        if (!bargainNo || !date) continue;
+
+        const identity = JSON.stringify([date, bargainNo]);
+        if (testedBargains.has(identity)) continue;
+        testedBargains.add(identity);
+        getGroup(date).testedBargains.add(bargainNo);
+      }
+
+      if (data.length < pageSize) break;
+    }
+
+    const data = [...groupedLots.values()]
+      .map((group) => ({
+        date: group.date,
+        arrivalLots: group.arrivalBargains.size,
+        testedLots: group.testedBargains.size
+      }))
+      .sort((left, right) => left.date.localeCompare(right.date));
+
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error("Indian cotton testing history fetch failed:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.get("/indian-cotton-results/cotton-tracker", async (req, res) => {
+  const categoriesByKey = new Map();
+  const arrivalsByPeriod = new Map();
+  const periodsByKey = new Map();
+  const overallByCategory = new Map();
+  const testedBargainsByGroup = {
+    hvi: new Set(),
+    trash: new Set(),
+    moisture: new Set(),
+    afis: new Set()
+  };
+  const sampledBargains = new Set();
+  const pageSize = 1000;
+  const parameterColumnsByGroup = {
+    hvi: ["LEN", "UNF", "SCI", "MIC", "MIC CV%", "STR", "ELG", "SFI", "Rd", "B", "CG"],
+    trash: ["TRASH%"],
+    moisture: ["MC", "Probe Moisture"],
+    afis: ["NEP CNT/G", "NEP(UM)", "SCN CNT/G", "SCN(UM)", "SFC(W)", "UQL", "L(N)", "SFC(N)", "FINE", "IFC%", "MAT RATIO"]
+  };
+  const parameterColumns = [...new Set(Object.values(parameterColumnsByGroup).flat())];
+  const requestedAsOf = typeof req.query.asOf === "string" ? req.query.asOf : new Date().toISOString().slice(0, 10);
+  const asOfDate = new Date(`${requestedAsOf}T00:00:00.000Z`);
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(requestedAsOf) ||
+    Number.isNaN(asOfDate.getTime()) ||
+    asOfDate.toISOString().slice(0, 10) !== requestedAsOf
+  ) {
+    return res.status(400).json({ success: false, error: "Select a valid as-of date for Cotton Tracker." });
+  }
+  const normalizeDate = (value) => {
+    if (typeof value !== "string" || value.trim() === "") return null;
+    const trimmed = value.trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10);
+    const parsedDate = new Date(trimmed);
+    return Number.isNaN(parsedDate.getTime()) ? null : parsedDate.toISOString().slice(0, 10);
+  };
+  try {
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase
+        .from("cotton_lot_sampling")
+        .select("bargain_no")
+        .range(offset, offset + pageSize - 1);
+      if (error) throw error;
+
+      for (const row of data) {
+        const bargainNo = String(row.bargain_no ?? "").trim();
+        if (bargainNo) sampledBargains.add(canonicalIndianCottonHviBargainNo(bargainNo));
+      }
+
+      if (data.length < pageSize) break;
+    }
+
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase
+        .from("indian_cotton_results")
+        .select(["BARGAINNO", ...parameterColumns].map((column) => `"${column}"`).join(","))
+        .range(offset, offset + pageSize - 1);
+      if (error) throw error;
+
+      for (const row of data) {
+        const bargainNo = String(row.BARGAINNO ?? "").trim();
+        if (!bargainNo) continue;
+        const canonicalBargainNo = canonicalIndianCottonHviBargainNo(bargainNo);
+        for (const [group, columns] of Object.entries(parameterColumnsByGroup)) {
+          if (columns.some((column) => !isBlankIndianCottonValue(row[column]))) {
+            testedBargainsByGroup[group].add(canonicalBargainNo);
+          }
+        }
+      }
+
+      if (data.length < pageSize) break;
+    }
+
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase
+        .from("cotton_arrival")
+        .select('"BARGAINNO", "Arrival date", "Category", "Category Type", "Original Stock"')
+        .range(offset, offset + pageSize - 1);
+      if (error) throw error;
+
+      for (const row of data) {
+        const bargainNo = String(row.BARGAINNO ?? "").trim();
+        const date = normalizeDate(row["Arrival date"]);
+        if (!bargainNo || !date) continue;
+        const period = getIndianCottonTrackerPeriod(date, requestedAsOf);
+        if (!period) continue;
+
+        const category = isBlankIndianCottonValue(row.Category) ? "Uncategorized" : String(row.Category).trim();
+        const categoryType = isBlankIndianCottonValue(row["Category Type"])
+          ? "Unspecified"
+          : String(row["Category Type"]).trim();
+        const categoryKey = JSON.stringify([category, categoryType]);
+        const categoryLabel = `${category} / ${categoryType}`;
+        categoriesByKey.set(categoryKey, { key: categoryKey, label: categoryLabel });
+
+        let periodValues = arrivalsByPeriod.get(period.key);
+        if (!periodValues) {
+          periodValues = new Map();
+          arrivalsByPeriod.set(period.key, periodValues);
+          periodsByKey.set(period.key, period);
+        }
+        if (!periodValues.has(categoryKey)) {
+          periodValues.set(categoryKey, { bargains: new Set(), balesByBargain: new Map() });
+        }
+        if (!overallByCategory.has(categoryKey)) {
+          overallByCategory.set(categoryKey, {
+            bargains: new Set(),
+            balesByBargain: new Map(),
+            bargainsByTestGroup: Object.fromEntries(Object.keys(testedBargainsByGroup).map((group) => [group, new Set()])),
+            balesByTestGroup: Object.fromEntries(Object.keys(testedBargainsByGroup).map((group) => [group, new Map()])),
+            sampledBargains: new Set(),
+            sampledBalesByBargain: new Map()
+          });
+        }
+
+        const canonicalBargainNo = canonicalIndianCottonHviBargainNo(bargainNo);
+        const periodCell = periodValues.get(categoryKey);
+        const overallCell = overallByCategory.get(categoryKey);
+        periodCell.bargains.add(canonicalBargainNo);
+        overallCell.bargains.add(canonicalBargainNo);
+        const matchedTestGroups = Object.keys(testedBargainsByGroup)
+          .filter((group) => testedBargainsByGroup[group].has(canonicalBargainNo));
+        for (const group of matchedTestGroups) {
+          overallCell.bargainsByTestGroup[group].add(canonicalBargainNo);
+        }
+        const isSampled = sampledBargains.has(canonicalBargainNo);
+        if (isSampled) overallCell.sampledBargains.add(canonicalBargainNo);
+        const originalStock = Number(row["Original Stock"]);
+        if (
+          row["Original Stock"] !== null &&
+          row["Original Stock"] !== undefined &&
+          row["Original Stock"] !== "" &&
+          Number.isFinite(originalStock)
+        ) {
+          if (!periodCell.balesByBargain.has(canonicalBargainNo)) {
+            periodCell.balesByBargain.set(canonicalBargainNo, originalStock);
+          }
+          if (!overallCell.balesByBargain.has(canonicalBargainNo)) {
+            overallCell.balesByBargain.set(canonicalBargainNo, originalStock);
+          }
+          for (const group of matchedTestGroups) {
+            const balesByBargain = overallCell.balesByTestGroup[group];
+            if (!balesByBargain.has(canonicalBargainNo)) {
+              balesByBargain.set(canonicalBargainNo, originalStock);
+            }
+          }
+          if (isSampled && !overallCell.sampledBalesByBargain.has(canonicalBargainNo)) {
+            overallCell.sampledBalesByBargain.set(canonicalBargainNo, originalStock);
+          }
+        }
+      }
+
+      if (data.length < pageSize) break;
+    }
+
+    const categories = [...categoriesByKey.values()].sort((left, right) =>
+      left.label.localeCompare(right.label, undefined, { numeric: true, sensitivity: "base" })
+    );
+    const rows = [...arrivalsByPeriod.entries()]
+      .sort(([leftKey], [rightKey]) =>
+        periodsByKey.get(leftKey).sortDate.localeCompare(periodsByKey.get(rightKey).sortDate)
+      )
+      .map(([periodKey, values]) => ({
+        period: periodsByKey.get(periodKey).label,
+        values: Object.fromEntries(categories.map((category) => {
+          const cell = values.get(category.key);
+          return [category.key, {
+            totalLots: cell?.bargains?.size ?? 0,
+            totalBales: [...(cell?.balesByBargain.values() ?? [])].reduce((total, bales) => total + bales, 0),
+          }];
+        }))
+      }));
+
+    const overall = Object.fromEntries(categories.map((category) => {
+      const cell = overallByCategory.get(category.key);
+      return [category.key, {
+        totalLots: cell?.bargains?.size ?? 0,
+        totalBales: [...(cell?.balesByBargain.values() ?? [])].reduce((total, bales) => total + bales, 0),
+        hviTestedLots: cell?.bargainsByTestGroup.hvi?.size ?? 0,
+        hviTestedBales: [...(cell?.balesByTestGroup.hvi?.values() ?? [])].reduce((total, bales) => total + bales, 0),
+        trashLots: cell?.bargainsByTestGroup.trash?.size ?? 0,
+        trashBales: [...(cell?.balesByTestGroup.trash?.values() ?? [])].reduce((total, bales) => total + bales, 0),
+        moistureLots: cell?.bargainsByTestGroup.moisture?.size ?? 0,
+        moistureBales: [...(cell?.balesByTestGroup.moisture?.values() ?? [])].reduce((total, bales) => total + bales, 0),
+        afisLots: cell?.bargainsByTestGroup.afis?.size ?? 0,
+        afisBales: [...(cell?.balesByTestGroup.afis?.values() ?? [])].reduce((total, bales) => total + bales, 0),
+        sampledLots: cell?.sampledBargains?.size ?? 0,
+        sampledBales: [...(cell?.sampledBalesByBargain?.values() ?? [])].reduce((total, bales) => total + bales, 0)
+      }];
+    }));
+
+    res.json({ success: true, asOf: requestedAsOf, categories, rows, overall });
+  } catch (err) {
+    console.error("Indian cotton tracker fetch failed:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 router.get("/indian-cotton-results/report/parameter-summary", async (req, res) => {
   const parsedFilters = parseIndianCottonReportFilters(req.query);
   if (parsedFilters.error) {
@@ -613,18 +1258,36 @@ router.get("/indian-cotton-results/report/parameter-summary", async (req, res) =
     column,
     { total: 0, count: 0, min: Infinity, max: -Infinity }
   ]));
+  const lotNumbers = new Set();
+  const lotBales = new Map();
   const pageSize = 1000;
 
   try {
     for (let offset = 0; ; offset += pageSize) {
       const baseQuery = supabase
         .from("indian_cotton_results")
-        .select(columns.map((column) => `"${column}"`).join(","));
+        .select(["BARGAINNO", "Original Stock", ...columns].map((column) => `"${column}"`).join(","));
       const { data, error } = await applyIndianCottonReportFilters(baseQuery, parsedFilters)
         .range(offset, offset + pageSize - 1);
       if (error) throw error;
 
       for (const row of data) {
+        const bargainNo = String(row.BARGAINNO ?? "").trim();
+        if (bargainNo) {
+          const canonicalBargainNo = canonicalIndianCottonHviBargainNo(bargainNo);
+          lotNumbers.add(canonicalBargainNo);
+          const originalStock = Number(row["Original Stock"]);
+          if (
+            !lotBales.has(canonicalBargainNo) &&
+            row["Original Stock"] !== null &&
+            row["Original Stock"] !== undefined &&
+            row["Original Stock"] !== "" &&
+            Number.isFinite(originalStock)
+          ) {
+            lotBales.set(canonicalBargainNo, originalStock);
+          }
+        }
+
         for (const column of columns) {
           const value = row[column];
           if (value === null || value === undefined || value === "") continue;
@@ -651,7 +1314,14 @@ router.get("/indian-cotton-results/report/parameter-summary", async (req, res) =
       }];
     }));
 
-    res.json({ success: true, columns, data });
+    const totalBales = [...lotBales.values()].reduce((total, bales) => total + bales, 0);
+    res.json({
+      success: true,
+      columns,
+      data,
+      totalLots: lotNumbers.size,
+      totalBales
+    });
   } catch (err) {
     console.error("Indian cotton parameter summary fetch failed:", err);
     res.status(500).json({ success: false, error: err.message });
@@ -665,6 +1335,14 @@ router.get("/indian-cotton-results/report", async (req, res) => {
   const pageSize = Number.isInteger(requestedPageSize) && requestedPageSize > 0
     ? Math.min(requestedPageSize, 250)
     : 100;
+  const sortBy = typeof req.query.sortBy === "string" ? req.query.sortBy : "BARGAINNO";
+  const sortDirection = typeof req.query.sortDirection === "string" ? req.query.sortDirection : "asc";
+  if (!indianCottonColumns.includes(sortBy)) {
+    return res.status(400).json({ success: false, error: "Select a valid report sort column." });
+  }
+  if (sortDirection !== "asc" && sortDirection !== "desc") {
+    return res.status(400).json({ success: false, error: "Report sort direction must be asc or desc." });
+  }
   const start = (page - 1) * pageSize;
   const parsedFilters = parseIndianCottonReportFilters(req.query);
   if (parsedFilters.error) {
@@ -675,9 +1353,12 @@ router.get("/indian-cotton-results/report", async (req, res) => {
     const baseQuery = supabase
       .from("indian_cotton_results")
       .select(indianCottonColumns.map((column) => `"${column}"`).join(","), { count: "exact" });
-    const { data, error, count } = await applyIndianCottonReportFilters(baseQuery, parsedFilters)
-      .order("BARGAINNO", { ascending: true })
-      .range(start, start + pageSize - 1);
+    let reportQuery = applyIndianCottonReportFilters(baseQuery, parsedFilters)
+      .order(sortBy, { ascending: sortDirection === "asc", nullsFirst: false });
+    if (sortBy !== "BARGAINNO") {
+      reportQuery = reportQuery.order("BARGAINNO", { ascending: true });
+    }
+    const { data, error, count } = await reportQuery.range(start, start + pageSize - 1);
     if (error) throw error;
 
     res.json({
@@ -777,10 +1458,12 @@ router.get("/indian-cotton-results/summary", async (req, res) => {
   }
 });
 
-async function getPendingCottonSamplingBargains() {
+async function getCottonSamplingBargains() {
   const sampledBargains = new Set();
   const hviCompletedBargains = new Set();
   const pendingBargains = [];
+  const completedBargains = [];
+  const completedBargainNos = new Set();
   const pageSize = 1000;
 
   for (let offset = 0; ; offset += pageSize) {
@@ -830,39 +1513,59 @@ async function getPendingCottonSamplingBargains() {
 
     for (const row of data) {
       const bargainNo = String(row.BARGAINNO ?? "").trim();
-      if (!bargainNo || sampledBargains.has(bargainNo) || hviCompletedBargains.has(bargainNo)) continue;
+      if (!bargainNo) continue;
+
+      const category = isBlankIndianCottonValue(row.Category) ? "Uncategorized" : String(row.Category).trim();
+      const categoryType = isBlankIndianCottonValue(row["Category Type"])
+        ? "Unspecified"
+        : String(row["Category Type"]).trim();
+
+      if (sampledBargains.has(bargainNo) && !completedBargainNos.has(bargainNo)) {
+        completedBargains.push({ bargainNo, category, categoryType });
+        completedBargainNos.add(bargainNo);
+      }
+
+      if (sampledBargains.has(bargainNo) || hviCompletedBargains.has(bargainNo)) continue;
 
       pendingBargains.push({
         bargainNo,
-        category: isBlankIndianCottonValue(row.Category) ? "Uncategorized" : String(row.Category).trim(),
-        categoryType: isBlankIndianCottonValue(row["Category Type"])
-          ? "Unspecified"
-          : String(row["Category Type"]).trim()
+        category,
+        categoryType
       });
     }
 
     if (data.length < pageSize) break;
   }
 
-  return pendingBargains;
+  return { pendingBargains, completedBargains };
 }
 
 router.get("/cotton/lot-sampling/pending", async (req, res) => {
   try {
-    const bargains = await getPendingCottonSamplingBargains();
-    res.json({ success: true, data: bargains });
+    const { pendingBargains } = await getCottonSamplingBargains();
+    res.json({ success: true, data: pendingBargains });
   } catch (err) {
     console.error("Cotton pending sampling list fetch failed:", err);
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
+router.get("/cotton/lot-sampling/completed", async (req, res) => {
+  try {
+    const { completedBargains } = await getCottonSamplingBargains();
+    res.json({ success: true, data: completedBargains });
+  } catch (err) {
+    console.error("Cotton completed sampling list fetch failed:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 router.get("/cotton/lot-sampling/pending-summary", async (req, res) => {
   try {
-    const bargains = await getPendingCottonSamplingBargains();
+    const { pendingBargains, completedBargains } = await getCottonSamplingBargains();
     const categoryCounts = new Map();
 
-    for (const bargain of bargains) {
+    for (const bargain of pendingBargains) {
       const key = JSON.stringify([bargain.category, bargain.categoryType]);
       const group = categoryCounts.get(key) || {
         category: bargain.category,
@@ -876,7 +1579,10 @@ router.get("/cotton/lot-sampling/pending-summary", async (req, res) => {
     const categories = [...categoryCounts.values()].sort((left, right) =>
       left.category.localeCompare(right.category) || left.categoryType.localeCompare(right.categoryType)
     );
-    res.json({ success: true, data: { totalPending: bargains.length, categories } });
+    res.json({
+      success: true,
+      data: { totalPending: pendingBargains.length, totalCompleted: completedBargains.length, categories }
+    });
   } catch (err) {
     console.error("Cotton pending sampling summary fetch failed:", err);
     res.status(500).json({ success: false, error: err.message });
