@@ -66,6 +66,7 @@ const indianCottonReportFilterColumns = [
   "Category Type",
   "STATION",
   "Arrival date",
+  "Testing Date",
   "Godwn",
   "Lotno",
   "Remarks",
@@ -764,14 +765,20 @@ router.put("/indian-cotton-results/pending/:status/:bargainNo", async (req, res)
 });
 
 router.get("/indian-cotton-results/report/filters", async (req, res) => {
+  const parsedFilters = parseIndianCottonReportFilters(req.query);
+  if (parsedFilters.error) {
+    return res.status(400).json({ success: false, error: parsedFilters.error });
+  }
+
   const options = Object.fromEntries(indianCottonReportFilterColumns.map((column) => [column, new Set()]));
   const pageSize = 1000;
 
   try {
     for (let offset = 0; ; offset += pageSize) {
-      const { data, error } = await supabase
+      const baseQuery = supabase
         .from("indian_cotton_results")
-        .select(indianCottonReportFilterColumns.map((column) => `"${column}"`).join(","))
+        .select(indianCottonReportFilterColumns.map((column) => `"${column}"`).join(","));
+      const { data, error } = await applyIndianCottonReportFilters(baseQuery, parsedFilters)
         .range(offset, offset + pageSize - 1);
       if (error) throw error;
 
@@ -1418,6 +1425,45 @@ router.get("/indian-cotton-results/report", async (req, res) => {
   }
 });
 
+router.post("/indian-cotton-results/station-correct", async (req, res) => {
+  const stationValue = typeof req.body?.stationValue === "string" ? req.body.stationValue.trim() : "";
+  const correctedStation = typeof req.body?.correctedStation === "string"
+    ? req.body.correctedStation.trim()
+    : "";
+
+  if (!stationValue || !correctedStation) {
+    return res.status(400).json({
+      success: false,
+      error: "Select a station and enter its corrected spelling."
+    });
+  }
+  if (stationValue === correctedStation) {
+    return res.status(400).json({ success: false, error: "The corrected station name must be different." });
+  }
+
+  try {
+    const { count, error } = await supabase
+      .from("indian_cotton_results")
+      .update({ STATION: correctedStation }, { count: "exact" })
+      .eq("STATION", stationValue);
+    if (error) throw error;
+    if (count === null) throw new Error("The number of updated result rows could not be determined.");
+    if (count === 0) {
+      return res.status(404).json({ success: false, error: "No result rows matched the selected station name." });
+    }
+
+    res.json({
+      success: true,
+      stationValue,
+      correctedStation,
+      updatedRows: count
+    });
+  } catch (err) {
+    console.error("Indian cotton station spelling correction failed:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 router.post("/indian-cotton-results/station-merge", async (req, res) => {
   const parentStation = typeof req.body?.parentStation === "string"
     ? req.body.parentStation.trim()
@@ -1801,15 +1847,12 @@ router.post("/cotton-arrival/bulk", async (req, res) => {
   try {
     const { error } = await supabase
       .from("cotton_arrival")
-      .insert(normalizedRows);
+      .upsert(normalizedRows, { onConflict: "BARGAINNO" });
     if (error) {
-      if (error.code === "23505") {
-        return res.status(409).json({ success: false, error: "A BARGAINNO in this upload already exists in cotton_arrival." });
-      }
       throw error;
     }
 
-    res.json({ success: true, inserted: normalizedRows.length });
+    res.json({ success: true, uploaded: normalizedRows.length });
   } catch (err) {
     console.error("Cotton arrival upload failed:", err);
     res.status(500).json({ success: false, error: err.message });
@@ -2466,6 +2509,122 @@ router.post("/indian-cotton-results/bulk", async (req, res) => {
   } catch (err) {
     console.error("Indian cotton upload failed:", err);
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+const cottonQualityLimitOperators = new Set(["<", "<=", ">", ">="]);
+const cottonQualityLimitColumns = "id, parameter_name, condition_operator, threshold, is_active, created_at, category";
+
+function normalizeCottonQualityLimit(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return { error: "A quality parameter limit is required." };
+  }
+
+  const parameterName = typeof input.parameter_name === "string" ? input.parameter_name.trim() : "";
+  const conditionOperator = input.condition_operator;
+  const thresholdValue = input.threshold;
+  const threshold = typeof thresholdValue === "number" || (
+    typeof thresholdValue === "string" && thresholdValue.trim() !== ""
+  )
+    ? Number(thresholdValue)
+    : Number.NaN;
+  const category = input.category === null || input.category === undefined
+    ? null
+    : typeof input.category === "string"
+      ? input.category.trim() || null
+      : undefined;
+
+  if (!parameterName) return { error: "Parameter name is required." };
+  if (!cottonQualityLimitOperators.has(conditionOperator)) {
+    return { error: "Condition operator must be <, <=, >, or >=." };
+  }
+  if (!Number.isFinite(threshold)) return { error: "Threshold must be a valid number." };
+  if (category === undefined) return { error: "Category must be text." };
+  if (input.is_active !== undefined && input.is_active !== null && typeof input.is_active !== "boolean") {
+    return { error: "Active status must be true or false." };
+  }
+
+  return {
+    data: {
+      parameter_name: parameterName,
+      condition_operator: conditionOperator,
+      threshold,
+      is_active: input.is_active !== false,
+      category
+    }
+  };
+}
+
+router.get("/cotton/quality-parameter-limits", async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("cotton_quality_parameter_limits")
+      .select(cottonQualityLimitColumns)
+      .order("parameter_name", { ascending: true })
+      .order("category", { ascending: true })
+      .order("threshold", { ascending: true });
+
+    if (error) throw error;
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error("Cotton quality parameter limits fetch failed:", error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.post("/cotton/quality-parameter-limits", async (req, res) => {
+  const normalized = normalizeCottonQualityLimit(req.body);
+  if (normalized.error) {
+    return res.status(400).json({ success: false, error: normalized.error });
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from("cotton_quality_parameter_limits")
+      .insert(normalized.data)
+      .select(cottonQualityLimitColumns)
+      .single();
+
+    if (error) throw error;
+    res.status(201).json({ success: true, data });
+  } catch (error) {
+    console.error("Cotton quality parameter limit creation failed:", error);
+    const status = error.code === "23505" ? 409 : 500;
+    const message = status === 409
+      ? "A limit with this parameter, operator, and threshold already exists."
+      : error.message;
+    res.status(status).json({ success: false, error: message });
+  }
+});
+
+router.put("/cotton/quality-parameter-limits/:id", async (req, res) => {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) {
+    return res.status(400).json({ success: false, error: "Limit ID must be a valid UUID." });
+  }
+
+  const normalized = normalizeCottonQualityLimit(req.body);
+  if (normalized.error) {
+    return res.status(400).json({ success: false, error: normalized.error });
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from("cotton_quality_parameter_limits")
+      .update(normalized.data)
+      .eq("id", req.params.id)
+      .select(cottonQualityLimitColumns)
+      .maybeSingle();
+
+    if (error) throw error;
+    if (!data) return res.status(404).json({ success: false, error: "Quality parameter limit was not found." });
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error("Cotton quality parameter limit update failed:", error);
+    const status = error.code === "23505" ? 409 : 500;
+    const message = status === 409
+      ? "A limit with this parameter, operator, and threshold already exists."
+      : error.message;
+    res.status(status).json({ success: false, error: message });
   }
 });
 
