@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   canonicalIndianCottonHviBargainNo,
   extractIndianCottonHviBargainNo,
+  getIndianCottonHviTestingDateUpdateValue,
+  getIndianCottonHviUpdateValues,
   groupIndianCottonHviReadings,
   indianCottonHviResultsMatch,
   indianCottonHviBargainNoVariants
@@ -53,17 +55,69 @@ test("averages readings per BaleID reset and computes population MIC CV%", () =>
     SCI: 15,
     MIC: 5,
     "MIC CV%": 20,
-    CG: "31-1",
-    "Testing Date": "2026-03-04"
+    CG: "31-1"
   });
+  assert.equal(batches[0].testingDate, "2026-03-04");
   assert.deepEqual(batches[1].values, {
     LEN: 32,
     SCI: 21,
     MIC: 6,
     "MIC CV%": 16.67,
-    CG: "31-2",
-    "Testing Date": "2026-03-02"
+    CG: "31-2"
   });
+  assert.equal(batches[1].testingDate, "2026-03-02");
+});
+
+test("keeps Testing Date separate from HVI parameter values", () => {
+  const { batches } = groupIndianCottonHviReadings([
+    {
+      rowNumber: 2,
+      lotId: "VFB_S-6 PCP_25GJ235074",
+      baleId: "1/1",
+      values: { LEN: 30, "Testing Date": "2026-03-04" }
+    }
+  ]);
+
+  assert.deepEqual(batches[0].values, { LEN: 30 });
+  assert.equal(batches[0].testingDate, "2026-03-04");
+});
+
+test("keeps a date-only batch so Testing Date can be filled independently", () => {
+  const { batches } = groupIndianCottonHviReadings([
+    {
+      rowNumber: 2,
+      lotId: "VFB_S-6 PCP_25GJ235074",
+      baleId: "1/1",
+      values: { "Testing Date": "2026-03-04" }
+    }
+  ]);
+
+  assert.deepEqual(batches, [{
+    bargainNo: "25GJ235074",
+    canonicalBargainNo: "25GJ235074",
+    runNumber: 1,
+    values: {},
+    testingDate: "2026-03-04"
+  }]);
+});
+
+test("overwrites existing HVI parameter values with supplied values and excludes Testing Date", () => {
+  assert.deepEqual(
+    getIndianCottonHviUpdateValues({
+      LEN: 30,
+      UNF: 82,
+      STR: 31,
+      MIC: 5,
+      CG: "41-2",
+      "Testing Date": "2026-03-05"
+    }),
+    { LEN: 30, UNF: 82, STR: 31, MIC: 5, CG: "41-2" }
+  );
+});
+
+test("overwrites Testing Date with the uploaded value independently of HVI parameters", () => {
+  assert.equal(getIndianCottonHviTestingDateUpdateValue("2026-03-05"), "2026-03-05");
+  assert.equal(getIndianCottonHviTestingDateUpdateValue(null), null);
 });
 
 test("does not split a single batch when numeric BaleIDs are lexicographically sorted", () => {

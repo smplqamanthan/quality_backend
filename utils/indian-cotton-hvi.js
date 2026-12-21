@@ -1,4 +1,5 @@
 const NUMERIC_HVI_COLUMNS = ["LEN", "UNF", "STR", "ELG", "SCI", "SFI", "MIC", "Rd", "B"];
+const HVI_PARAMETER_COLUMNS = [...NUMERIC_HVI_COLUMNS, "MIC CV%", "CG"];
 
 function isBlank(value) {
   return value === null || value === undefined || (typeof value === "string" && value.trim() === "");
@@ -69,9 +70,20 @@ function aggregateReadings(readings) {
     .map((reading) => reading["Testing Date"])
     .filter((value) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value))
     .sort();
-  if (testingDates.length > 0) values["Testing Date"] = testingDates[0];
 
-  return values;
+  return { values, testingDate: testingDates[0] ?? null };
+}
+
+export function getIndianCottonHviUpdateValues(values) {
+  const updateValues = {};
+  for (const [column, value] of Object.entries(values)) {
+    if (HVI_PARAMETER_COLUMNS.includes(column) && !isBlank(value)) updateValues[column] = value;
+  }
+  return Object.keys(updateValues).length > 0 ? updateValues : null;
+}
+
+export function getIndianCottonHviTestingDateUpdateValue(testingDate) {
+  return !isBlank(testingDate) ? testingDate : null;
 }
 
 export function extractIndianCottonHviBargainNo(lotId) {
@@ -125,13 +137,14 @@ export function groupIndianCottonHviReadings(rows) {
   const batches = [];
   for (const [canonicalBargainNo, group] of groups) {
     group.runs.forEach((readings, index) => {
-      const values = aggregateReadings(readings);
-      if (Object.keys(values).length === 0) return;
+      const { values, testingDate } = aggregateReadings(readings);
+      if (Object.keys(values).length === 0 && !testingDate) return;
       batches.push({
         bargainNo: group.bargainNo,
         canonicalBargainNo,
         runNumber: index + 1,
-        values
+        values,
+        testingDate
       });
     });
   }
