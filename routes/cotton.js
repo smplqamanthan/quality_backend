@@ -10,7 +10,15 @@ import {
   indianCottonHviResultsMatch
 } from "../utils/indian-cotton-hvi.js";
 import { extractIndianCottonCropYear } from "../utils/indian-cotton-crop-year.js";
-import { normalizeIndianCottonArrivalBargainNo } from "../utils/indian-cotton-arrival.js";
+import {
+  normalizeIndianCottonArrivalBargainNo,
+  normalizeIndianCottonArrivalGodown
+} from "../utils/indian-cotton-arrival.js";
+import {
+  buildIndianCottonSupplierUpdates,
+  buildIndianCottonBalesMismatchSummary,
+  extractIndianCottonBargainNoFromPoCode
+} from "../utils/indian-cotton-bales-matching.js";
 import { getIndianCottonTrackerPeriod } from "../utils/indian-cotton-tracker.js";
 import { paginateSupabasePages } from "../utils/supabase-pagination.js";
 
@@ -342,6 +350,23 @@ const cottonArrivalColumns = [
   "Unit"
 ];
 const cottonArrivalNumericColumns = new Set(["Original Stock", "Stock", "Sno", "Kg/Bale"]);
+const weightShortageColumns = [
+  "PO CODE",
+  "PO DATE",
+  "MRN CODE",
+  "MRN DATE",
+  "INVOICE NO",
+  "INVOICE DATE",
+  "SUPPLIER",
+  "VARIETY",
+  "ITEM TYPE",
+  "ITEM NAME",
+  "INVOICE QTY",
+  "quantity (kg)",
+  "No of bales"
+];
+const weightShortageDateColumns = new Set(["PO DATE", "MRN DATE", "INVOICE DATE"]);
+const weightShortageNumericColumns = new Set(["INVOICE QTY", "quantity (kg)", "No of bales"]);
 
 const indianCottonPendingColumns = ["SCI", "MIC", "MIC CV%", "LEN", "UNF", "SFI", "STR", "ELG", "Rd", "B", "CG"];
 const indianCottonAfisColumns = [
@@ -681,23 +706,96 @@ router.delete("/indian-cotton-results/bargain/:bargainNo", async (req, res) => {
   const bargainNo = String(req.params.bargainNo ?? "").trim();
   if (!bargainNo) return res.status(400).json({ success: false, error: "BARGAINNO is required." });
 
-  try {
-    const existing = await findUniqueIndianCottonResult(bargainNo);
-    if (existing.duplicate) {
-      return res.status(409).json({ success: false, error: "Multiple result rows use this BARGAINNO; delete is unavailable until duplicates are resolved." });
-    }
-    if (!existing.data) return res.status(404).json({ success: false, error: "BARGAINNO was not found in Indian Cotton Results." });
+  const tables = req.body?.tables ?? ["indian-cotton-results"];
+  const allowedTables = new Set(["cotton_arrival", "indian-cotton-results"]);
+  if (
+    !Array.isArray(tables) ||
+    tables.length === 0 ||
+    tables.some((table) => typeof table !== "string" || !allowedTables.has(table)) ||
+    new Set(tables).size !== tables.length
+  ) {
+    return res.status(400).json({ success: false, error: "Choose Cotton Arrival, Indian Cotton Results, or both tables." });
+  }
 
-    const storedBargainNo = String(existing.data.BARGAINNO);
-    const { data, error } = await supabase
-      .from("indian_cotton_results")
-      .delete()
-      .eq("BARGAINNO", storedBargainNo)
-      .select('"BARGAINNO"')
-      .maybeSingle();
-    if (error) throw error;
-    if (!data) return res.status(404).json({ success: false, error: "BARGAINNO was not found in Indian Cotton Results." });
-    res.json({ success: true, data });
+  try {
+    let resultsRecord = null;
+    let arrivalRecord = null;
+
+    if (tables.includes("indian-cotton-results")) {
+      const existing = await findUniqueIndianCottonResult(bargainNo);
+      if (existing.duplicate) {
+        return res.status(409).json({ success: false, error: "Multiple result rows use this BARGAINNO; delete is unavailable until duplicates are resolved." });
+      }
+      resultsRecord = existing.data;
+    }
+
+    if (tables.includes("cotton_arrival")) {
+      const { data, error } = await supabase
+        .from("cotton_arrival")
+        .select('"BARGAINNO"')
+        .in("BARGAINNO", indianCottonHviBargainNoVariants(bargainNo));
+      if (error) throw error;
+      if ((data?.length ?? 0) > 1) {
+        return res.status(409).json({ success: false, error: "Multiple Cotton Arrival rows use this BARGAINNO; delete is unavailable until duplicates are resolved." });
+      }
+      arrivalRecord = data?.[0] ?? null;
+    }
+
+    if (!resultsRecord && !arrivalRecord) {
+      const missingTable = tables.length === 1 && tables[0] === "cotton_arrival"
+        ? "Cotton Arrival"
+        : "Indian Cotton Results";
+      return res.status(404).json({ success: false, error: `BARGAINNO was not found in ${missingTable}.` });
+    }
+
+    let resultsDeleted = false;
+    let arrivalDeleted = false;
+    try {
+      if (resultsRecord) {
+        const { data, error } = await supabase
+          .from("indian_cotton_results")
+          .delete()
+          .eq("BARGAINNO", String(resultsRecord.BARGAINNO))
+          .select('"BARGAINNO"')
+          .maybeSingle();
+        if (error) throw error;
+        if (!data) throw new Error("Indian Cotton Results row changed before it could be deleted.");
+        resultsDeleted = true;
+      }
+
+      if (arrivalRecord) {
+        const { data, error } = await supabase
+          .from("cotton_arrival")
+          .delete()
+          .eq("BARGAINNO", String(arrivalRecord.BARGAINNO))
+          .select('"BARGAINNO"')
+          .maybeSingle();
+        if (error) throw error;
+        if (!data) throw new Error("Cotton Arrival row changed before it could be deleted.");
+        arrivalDeleted = true;
+      }
+    } catch (error) {
+      if (resultsDeleted || arrivalDeleted) {
+        const deletedTables = [
+          resultsDeleted ? "Indian Cotton Results" : null,
+          arrivalDeleted ? "Cotton Arrival" : null,
+        ].filter(Boolean);
+        const pendingTables = [
+          resultsRecord && !resultsDeleted ? "Indian Cotton Results" : null,
+          arrivalRecord && !arrivalDeleted ? "Cotton Arrival" : null,
+        ].filter(Boolean);
+        return res.status(500).json({
+          success: false,
+          error: `Deleted from ${deletedTables.join(" and ")}, but could not delete from ${pendingTables.join(" and ")}: ${error.message}`,
+        });
+      }
+      throw error;
+    }
+
+    res.json({
+      success: true,
+      deleted: { cottonArrival: arrivalDeleted, indianCottonResults: resultsDeleted },
+    });
   } catch (err) {
     console.error("Indian cotton bargain delete failed:", err);
     res.status(500).json({ success: false, error: err.message });
@@ -812,7 +910,7 @@ router.get("/indian-cotton-results/pending/:status", async (req, res) => {
   try {
     for await (const data of paginateSupabasePages((from, to) => supabase
         .from("indian_cotton_results")
-        .select(["BARGAINNO", "Category", "Category Type", "Remark 2", ...fields].map((column) => `"${column}"`).join(","))
+        .select(["BARGAINNO", "Category", "Category Type", "Arrival date", "Remark 2", ...fields].map((column) => `"${column}"`).join(","))
         .range(from, to))) {
 
       for (const row of data) {
@@ -826,6 +924,9 @@ router.get("/indian-cotton-results/pending/:status", async (req, res) => {
             categoryType: isBlankIndianCottonValue(row["Category Type"])
               ? "Unspecified"
               : String(row["Category Type"]).trim(),
+            arrivalDate: isBlankIndianCottonValue(row["Arrival date"])
+              ? null
+              : String(row["Arrival date"]).slice(0, 10),
             missingFields
           });
         }
@@ -2001,6 +2102,8 @@ router.post("/cotton-arrival/bulk", async (req, res) => {
             throw new Error(`Row ${rowIndex + 1}: "${column}" must be a valid YYYY-MM-DD date.`);
           }
           normalizedRow[column] = value;
+        } else if (column === "Godwn") {
+          normalizedRow[column] = normalizeIndianCottonArrivalGodown(value);
         } else {
           normalizedRow[column] = String(value).trim();
         }
@@ -2032,6 +2135,342 @@ router.post("/cotton-arrival/bulk", async (req, res) => {
         ? `Upload stopped after uploading ${uploaded} arrival records: ${err.message}`
         : err.message
     });
+  }
+});
+
+router.post("/weight-shortage-details/bulk", async (req, res) => {
+  const rows = req.body?.rows;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return res.status(400).json({ success: false, error: "No weight shortage rows provided." });
+  }
+
+  let normalizedRows;
+  try {
+    normalizedRows = rows.map((row, rowIndex) => {
+      if (!row || typeof row !== "object" || Array.isArray(row)) {
+        throw new Error(`Row ${rowIndex + 1} must be an object.`);
+      }
+
+      const unknownColumn = Object.keys(row).find((column) => !weightShortageColumns.includes(column));
+      if (unknownColumn) {
+        throw new Error(`Row ${rowIndex + 1} contains an unsupported column: "${unknownColumn}".`);
+      }
+
+      const normalizedRow = {};
+      for (const column of weightShortageColumns) {
+        const value = row[column];
+        if (isBlankIndianCottonValue(value)) {
+          normalizedRow[column] = null;
+        } else if (weightShortageDateColumns.has(column)) {
+          const dateText = String(value).trim();
+          const dateValue = /^\d{4}-\d{2}-\d{2}$/.test(dateText)
+            ? new Date(`${dateText}T00:00:00.000Z`)
+            : null;
+          if (!dateValue || Number.isNaN(dateValue.getTime()) || dateValue.toISOString().slice(0, 10) !== dateText) {
+            throw new Error(`Row ${rowIndex + 1}: "${column}" must be a valid YYYY-MM-DD date.`);
+          }
+          normalizedRow[column] = dateText;
+        } else if (weightShortageNumericColumns.has(column)) {
+          const numericValue = typeof value === "number" ? value : Number(String(value).trim());
+          if (!Number.isFinite(numericValue)) {
+            throw new Error(`Row ${rowIndex + 1}: "${column}" must be a valid number.`);
+          }
+          normalizedRow[column] = numericValue;
+        } else {
+          normalizedRow[column] = String(value).trim();
+        }
+      }
+      return normalizedRow;
+    });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      error: error instanceof Error ? error.message : "Weight shortage rows are invalid."
+    });
+  }
+
+  let uploaded = 0;
+  try {
+    const batchSize = 500;
+    for (let offset = 0; offset < normalizedRows.length; offset += batchSize) {
+      const batch = normalizedRows.slice(offset, offset + batchSize);
+      const { error } = await supabase
+        .from("weight_shortage_details")
+        .insert(batch);
+      if (error) throw error;
+      uploaded += batch.length;
+    }
+
+    res.json({ success: true, uploaded });
+  } catch (error) {
+    console.error("Weight shortage upload failed:", error);
+    res.status(500).json({
+      success: false,
+      error: uploaded > 0
+        ? `Upload stopped after inserting ${uploaded} weight shortage records: ${error.message}`
+        : error.message
+    });
+  }
+});
+
+router.get("/weight-shortage-details/search", async (req, res) => {
+  const field = typeof req.query.field === "string" ? req.query.field : "";
+  const value = typeof req.query.value === "string" ? req.query.value.trim() : "";
+  if (!["PO CODE", "INVOICE NO"].includes(field) || !value) {
+    return res.status(400).json({ success: false, error: "Choose PO CODE or INVOICE NO and enter a search value." });
+  }
+
+  const offset = req.query.offset === undefined ? 0 : Number(req.query.offset);
+  const limit = req.query.limit === undefined ? 50 : Number(req.query.limit);
+  if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+    return res.status(400).json({ success: false, error: "Search offset and limit must be valid; limit cannot exceed 100." });
+  }
+
+  const searchPattern = `%${value.replace(/[\\%_]/g, "\\$&")}%`;
+  try {
+    const { data, error } = await supabase
+      .from("weight_shortage_details")
+      .select("*")
+      .ilike(field, searchPattern)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: true })
+      .range(offset, offset + limit);
+    if (error) throw error;
+
+    const hasMore = data.length > limit;
+    const records = data.slice(0, limit);
+    res.json({
+      success: true,
+      data: records,
+      hasMore,
+      nextOffset: offset + records.length,
+    });
+  } catch (error) {
+    console.error("Weight shortage search failed:", error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.get("/weight-shortage-details/mismatches", async (_req, res) => {
+  const weightShortageRows = [];
+  try {
+    for await (const data of paginateSupabasePages((from, to) => supabase
+      .from("weight_shortage_details")
+      .select('"PO CODE", "No of bales"')
+      .range(from, to))) {
+      weightShortageRows.push(...data);
+    }
+
+    const bargainNumbers = [...new Set(weightShortageRows
+      .map((row) => extractIndianCottonBargainNoFromPoCode(row["PO CODE"]))
+      .filter(Boolean))];
+    const resultRows = [];
+    const resultNumberVariants = [...new Set(bargainNumbers.flatMap(indianCottonHviBargainNoVariants))];
+    const batchSize = 500;
+    for (let offset = 0; offset < resultNumberVariants.length; offset += batchSize) {
+      const batch = resultNumberVariants.slice(offset, offset + batchSize);
+      const { data, error } = await supabase
+        .from("indian_cotton_results")
+        .select('"BARGAINNO", "Original Stock", "Category", "Category Type"')
+        .in("BARGAINNO", batch);
+      if (error) throw error;
+      resultRows.push(...data);
+    }
+
+    res.json({
+      success: true,
+      ...buildIndianCottonBalesMismatchSummary(weightShortageRows, resultRows),
+    });
+  } catch (error) {
+    console.error("Indian cotton bales mismatch report failed:", error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.post("/weight-shortage-details/sync-suppliers", async (_req, res) => {
+  const weightShortageRows = [];
+  try {
+    for await (const data of paginateSupabasePages((from, to) => supabase
+      .from("weight_shortage_details")
+      .select('"PO CODE", "SUPPLIER"')
+      .range(from, to))) {
+      weightShortageRows.push(...data);
+    }
+
+    const bargainNumbers = [...new Set(weightShortageRows
+      .map((row) => extractIndianCottonBargainNoFromPoCode(row["PO CODE"]))
+      .filter(Boolean))];
+    const resultRows = [];
+    const resultNumberVariants = [...new Set(bargainNumbers.flatMap(indianCottonHviBargainNoVariants))];
+    const batchSize = 500;
+    for (let offset = 0; offset < resultNumberVariants.length; offset += batchSize) {
+      const batch = resultNumberVariants.slice(offset, offset + batchSize);
+      for await (const data of paginateSupabasePages((from, to) => supabase
+        .from("indian_cotton_results")
+        .select('"BARGAINNO", "Supplier"')
+        .in("BARGAINNO", batch)
+        .range(from, to))) {
+        resultRows.push(...data);
+      }
+    }
+
+    const summary = buildIndianCottonSupplierUpdates(weightShortageRows, resultRows);
+    const updatesBySupplier = new Map();
+    for (const update of summary.updates) {
+      const bargainNumbersForSupplier = updatesBySupplier.get(update.supplier) || [];
+      bargainNumbersForSupplier.push(update.bargainNo);
+      updatesBySupplier.set(update.supplier, bargainNumbersForSupplier);
+    }
+
+    let updatedBargains = 0;
+    let alreadyFilledBargains = summary.alreadyFilledBargains;
+    try {
+      for (const [supplier, supplierBargains] of updatesBySupplier) {
+        const updateBatchSize = 50;
+        for (let offset = 0; offset < supplierBargains.length; offset += updateBatchSize) {
+          const batch = supplierBargains.slice(offset, offset + updateBatchSize);
+          const { data, error } = await supabase.rpc("fill_indian_cotton_result_suppliers", {
+            p_updates: batch.map((bargainNo) => ({ bargainNo, supplier })),
+          });
+          if (error) throw error;
+          if (!data?.success || data.updatedBargains + data.alreadyFilledBargains !== batch.length) {
+            throw new Error(data?.error || "The database returned an incomplete supplier update result.");
+          }
+          updatedBargains += data.updatedBargains;
+          alreadyFilledBargains += data.alreadyFilledBargains;
+        }
+      }
+    } catch (error) {
+      throw new Error(`Supplier sync stopped after updating ${updatedBargains} bargain(s): ${error.message}`);
+    }
+
+    res.json({
+      success: true,
+      updatedBargains,
+      alreadyFilledBargains,
+      ignoredRows: summary.ignoredRows,
+      conflictingBargains: summary.conflictingBargains,
+      missingResultBargains: summary.missingResultBargains,
+      duplicateResultBargains: summary.duplicateResultBargains,
+    });
+  } catch (error) {
+    console.error("Indian cotton supplier sync failed:", error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.put("/weight-shortage-details/mismatches/:bargainNo/original-stock", async (req, res) => {
+  const bargainNo = String(req.params.bargainNo ?? "").trim();
+  const rawOriginalStock = req.body?.originalStock;
+  const originalStock = typeof rawOriginalStock === "number"
+    ? rawOriginalStock
+    : typeof rawOriginalStock === "string" && rawOriginalStock.trim() !== ""
+      ? Number(rawOriginalStock.trim())
+      : NaN;
+  if (!bargainNo) {
+    return res.status(400).json({ success: false, error: "BARGAINNO is required." });
+  }
+  if (!Number.isFinite(originalStock)) {
+    return res.status(400).json({ success: false, error: "Original Stock must be a valid number." });
+  }
+
+  try {
+    const { data, error } = await supabase.rpc("update_indian_cotton_original_stock", {
+      p_bargain_numbers: indianCottonHviBargainNoVariants(bargainNo),
+      p_original_stock: originalStock,
+    });
+    if (error) throw error;
+    if (!data?.success) {
+      return res.status(Number(data?.status) || 409).json({
+        success: false,
+        error: data?.error || "Original Stock could not be updated in both tables.",
+      });
+    }
+
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error("Atomic Indian cotton Original Stock update failed:", error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.put("/weight-shortage-details/:id", async (req, res) => {
+  const id = String(req.params.id ?? "").trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return res.status(400).json({ success: false, error: "A valid weight shortage record ID is required." });
+  }
+
+  const values = req.body?.values;
+  if (!values || typeof values !== "object" || Array.isArray(values) || Object.keys(values).length === 0) {
+    return res.status(400).json({ success: false, error: "Updated weight shortage values must be provided." });
+  }
+
+  const unknownColumn = Object.keys(values).find((column) => !weightShortageColumns.includes(column));
+  if (unknownColumn) {
+    return res.status(400).json({ success: false, error: `Unsupported weight shortage column: "${unknownColumn}".` });
+  }
+
+  const normalizedValues = {};
+  for (const [column, value] of Object.entries(values)) {
+    if (isBlankIndianCottonValue(value)) {
+      normalizedValues[column] = null;
+    } else if (weightShortageDateColumns.has(column)) {
+      const dateText = String(value).trim();
+      const dateValue = /^\d{4}-\d{2}-\d{2}$/.test(dateText)
+        ? new Date(`${dateText}T00:00:00.000Z`)
+        : null;
+      if (!dateValue || Number.isNaN(dateValue.getTime()) || dateValue.toISOString().slice(0, 10) !== dateText) {
+        return res.status(400).json({ success: false, error: `"${column}" must be a valid YYYY-MM-DD date.` });
+      }
+      normalizedValues[column] = dateText;
+    } else if (weightShortageNumericColumns.has(column)) {
+      const numericValue = typeof value === "number" ? value : Number(String(value).trim());
+      if (!Number.isFinite(numericValue)) {
+        return res.status(400).json({ success: false, error: `"${column}" must be a valid number.` });
+      }
+      normalizedValues[column] = numericValue;
+    } else {
+      normalizedValues[column] = String(value).trim();
+    }
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from("weight_shortage_details")
+      .update(normalizedValues)
+      .eq("id", id)
+      .select("*")
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ success: false, error: "Weight shortage record was not found." });
+
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error("Weight shortage update failed:", error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.delete("/weight-shortage-details/:id", async (req, res) => {
+  const id = String(req.params.id ?? "").trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return res.status(400).json({ success: false, error: "A valid weight shortage record ID is required." });
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from("weight_shortage_details")
+      .delete()
+      .eq("id", id)
+      .select("id")
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ success: false, error: "Weight shortage record was not found." });
+
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error("Weight shortage delete failed:", error);
+    res.status(500).json({ success: false, error: error.message });
   }
 });
 

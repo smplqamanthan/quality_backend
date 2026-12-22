@@ -1,16 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeIndianCottonArrivalBargainNo } from "../utils/indian-cotton-arrival.js";
+import {
+  normalizeIndianCottonArrivalBargainNo,
+  normalizeIndianCottonArrivalGodown
+} from "../utils/indian-cotton-arrival.js";
 
-test("removes leading zeroes from valid cotton arrival bargain prefixes", () => {
-  assert.equal(normalizeIndianCottonArrivalBargainNo("025GJ123456"), "25GJ123456");
-  assert.equal(normalizeIndianCottonArrivalBargainNo("026GJ123456"), "26GJ123456");
-  assert.equal(normalizeIndianCottonArrivalBargainNo("045GJ123456"), "45GJ123456");
-  assert.equal(normalizeIndianCottonArrivalBargainNo("99GJ123456"), "99GJ123456");
+test("accepts cotton arrival bargain numbers starting with prefixes 25 through 29", () => {
+  for (const prefix of ["25", "26", "27", "28", "29"]) {
+    const bargainNo = `${prefix}GJ123456`;
+    assert.equal(normalizeIndianCottonArrivalBargainNo(bargainNo), bargainNo);
+  }
 });
 
-test("rejects cotton arrival bargain numbers outside the 25-99 prefix range", () => {
-  assert.throws(() => normalizeIndianCottonArrivalBargainNo("024GJ123456"), /25 through 99/);
-  assert.throws(() => normalizeIndianCottonArrivalBargainNo("100GJ123456"), /25 through 99/);
-  assert.throws(() => normalizeIndianCottonArrivalBargainNo(""), /25 through 99/);
+test("strips leading zeroes when they precede a valid 25-29 prefix", () => {
+  for (const prefix of ["25", "26", "27", "28", "29"]) {
+    assert.equal(normalizeIndianCottonArrivalBargainNo(`0${prefix}GJ123456`), `${prefix}GJ123456`);
+  }
+});
+
+test("rejects cotton arrival bargain numbers outside the 25-29 prefix range", () => {
+  for (const bargainNo of ["06GJ123456", "024GJ123456", "030GJ123456", "45GJ123456", "99GJ123456", ""]) {
+    assert.throws(() => normalizeIndianCottonArrivalBargainNo(bargainNo), /25 through 29/);
+  }
+});
+
+test("strips a leading Z from a numeric Godwn value", () => {
+  assert.equal(normalizeIndianCottonArrivalGodown("Z53"), "53");
+  assert.equal(normalizeIndianCottonArrivalGodown(" z53 "), "53");
+  assert.equal(normalizeIndianCottonArrivalGodown("53"), "53");
 });
