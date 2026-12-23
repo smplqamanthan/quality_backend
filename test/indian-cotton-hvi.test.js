@@ -135,6 +135,44 @@ test("does not split a single batch when numeric BaleIDs are lexicographically s
   assert.equal(batches[0].values.LEN, 15.5);
 });
 
+test("sorts readings by LotBale before detecting BaleID resets", () => {
+  const baleIds = [
+    ...Array.from({ length: 11 }, (_, index) => index + 20),
+    ...Array.from({ length: 19 }, (_, index) => index + 1)
+  ];
+  const { batches } = groupIndianCottonHviReadings(
+    baleIds.map((baleId, index) => ({
+      rowNumber: index + 2,
+      lotId: "VYS_M-1_26TS145081 KATEPALLY",
+      baleId,
+      lotBale: 202676 + baleId,
+      values: { LEN: baleId }
+    }))
+  );
+
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].values.LEN, 15.5);
+});
+
+test("still detects a real BaleID reset in LotBale order", () => {
+  const { batches } = groupIndianCottonHviReadings(
+    Array.from({ length: 60 }, (_, index) => {
+      const baleId = (index % 30) + 1;
+      return {
+        rowNumber: index + 2,
+        lotId: "VFB_S-6 PCP_26GJ200880",
+        baleId,
+        lotBale: index + 1,
+        values: { LEN: baleId }
+      };
+    })
+  );
+
+  assert.equal(batches.length, 2);
+  assert.equal(batches[0].values.LEN, 15.5);
+  assert.equal(batches[1].values.LEN, 15.5);
+});
+
 test("compares aggregate results independent of object key order", () => {
   assert.equal(indianCottonHviResultsMatch({ LEN: 30, MIC: 5 }, { MIC: 5, LEN: 30 }), true);
   assert.equal(indianCottonHviResultsMatch({ LEN: 30 }, { LEN: 31 }), false);

@@ -51,6 +51,12 @@ test("aggregates bales by bargain and counts mismatches by category and type", (
     }],
     ignoredRows: 1,
     skippedBargains: 0,
+    skippedRows: [{
+      "PO CODE": "invalid-code",
+      "No of bales": 2,
+      "Skip Reason": "Invalid or unrecognized PO CODE",
+    }],
+    skippedBargainDetails: [],
   });
 });
 
@@ -68,7 +74,53 @@ test("skips a bargain when any of its weight shortage rows has an invalid bale c
     }],
   );
 
-  assert.deepEqual(summary, { categories: [], ignoredRows: 1, skippedBargains: 1 });
+  assert.deepEqual(summary, {
+    categories: [],
+    ignoredRows: 1,
+    skippedBargains: 1,
+    skippedRows: [{
+      "PO CODE": "C112302-026MH140147",
+      "No of bales": null,
+      "Skip Reason": "Missing No of bales",
+    }],
+    skippedBargainDetails: [{
+      bargainNo: "26MH140147",
+      poCodes: "C112301-026MH140147, C112302-026MH140147",
+      weightShortageRowCount: 2,
+      totalNoOfBales: 8,
+      skipReason: "One or more weight shortage rows have a missing or invalid No of bales",
+      resultMatches: 1,
+      matchingBargainNos: "26MH140147",
+      originalStock: 8,
+      category: "Cotton",
+      categoryType: "Shankar",
+    }],
+  });
+});
+
+test("reports missing and duplicate result matches for skipped bargains", () => {
+  const summary = buildIndianCottonBalesMismatchSummary(
+    [
+      { "PO CODE": "PO-026MH140147", "No of bales": 8 },
+      { "PO CODE": "PO-027MH140160", "No of bales": 5 },
+      { "PO CODE": "PO-028MH140170", "No of bales": 3 },
+    ],
+    [
+      { BARGAINNO: "27MH140160", "Original Stock": 5 },
+      { BARGAINNO: "027MH140160", "Original Stock": 5 },
+      { BARGAINNO: "28MH140170", "Original Stock": " " },
+    ],
+  );
+
+  assert.equal(summary.skippedBargains, 3);
+  assert.deepEqual(
+    summary.skippedBargainDetails.map(({ bargainNo, skipReason }) => ({ bargainNo, skipReason })),
+    [
+      { bargainNo: "26MH140147", skipReason: "No matching Indian Cotton Results record" },
+      { bargainNo: "27MH140160", skipReason: "Multiple Indian Cotton Results records match this bargain" },
+      { bargainNo: "28MH140170", skipReason: "Original Stock is blank" },
+    ],
+  );
 });
 
 test("builds supplier updates by normalized bargain and skips ambiguous or unmatched suppliers", () => {

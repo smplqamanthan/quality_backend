@@ -362,11 +362,12 @@ const weightShortageColumns = [
   "ITEM TYPE",
   "ITEM NAME",
   "INVOICE QTY",
+  "INVOICE BALES",
   "quantity (kg)",
   "No of bales"
 ];
 const weightShortageDateColumns = new Set(["PO DATE", "MRN DATE", "INVOICE DATE"]);
-const weightShortageNumericColumns = new Set(["INVOICE QTY", "quantity (kg)", "No of bales"]);
+const weightShortageNumericColumns = new Set(["INVOICE QTY", "INVOICE BALES", "quantity (kg)", "No of bales"]);
 
 const indianCottonPendingColumns = ["SCI", "MIC", "MIC CV%", "LEN", "UNF", "SFI", "STR", "ELG", "Rd", "B", "CG"];
 const indianCottonAfisColumns = [
@@ -2256,7 +2257,7 @@ router.get("/weight-shortage-details/mismatches", async (_req, res) => {
   try {
     for await (const data of paginateSupabasePages((from, to) => supabase
       .from("weight_shortage_details")
-      .select('"PO CODE", "No of bales"')
+      .select('id, "PO CODE", "PO DATE", "MRN CODE", "MRN DATE", "INVOICE NO", "INVOICE DATE", "SUPPLIER", "VARIETY", "ITEM TYPE", "ITEM NAME", "INVOICE QTY", "INVOICE BALES", "quantity (kg)", "No of bales", created_at')
       .range(from, to))) {
       weightShortageRows.push(...data);
     }
@@ -2688,6 +2689,7 @@ router.post("/indian-cotton-results/hvi-import", async (req, res) => {
         rowNumber: rowIndex + 2,
         lotId: row.lotId,
         baleId: row.baleId,
+        lotBale: row.lotBale,
         values: normalizeIndianCottonHviValues(row.values, rowIndex + 2)
       };
     });

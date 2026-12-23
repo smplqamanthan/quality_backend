@@ -32,6 +32,19 @@ function parseBaleSerial(value) {
   return Number.isSafeInteger(serial) && serial >= 1 && serial <= 30 ? serial : null;
 }
 
+function compareLotBaleIds(left, right) {
+  const leftText = String(left ?? "").trim();
+  const rightText = String(right ?? "").trim();
+  const leftNumber = Number(leftText);
+  const rightNumber = Number(rightText);
+
+  if (leftText && rightText && Number.isFinite(leftNumber) && Number.isFinite(rightNumber)) {
+    return leftNumber - rightNumber;
+  }
+
+  return leftText.localeCompare(rightText, undefined, { numeric: true, sensitivity: "base" });
+}
+
 function aggregateReadings(readings) {
   const values = {};
 
@@ -125,19 +138,33 @@ export function groupIndianCottonHviReadings(rows) {
     const canonicalBargainNo = canonicalIndianCottonHviBargainNo(bargainNo);
     let group = groups.get(canonicalBargainNo);
     if (!group) {
-      group = { bargainNo, runs: [[]] };
+      group = { bargainNo, readings: [] };
       groups.set(canonicalBargainNo, group);
-    } else if (serial === 1 && group.runs[group.runs.length - 1].length > 0) {
-      group.runs.push([]);
     }
 
-    group.runs[group.runs.length - 1].push(row.values);
+    group.readings.push({ ...row, serial });
   });
 
   const batches = [];
   for (const [canonicalBargainNo, group] of groups) {
-    group.runs.forEach((readings, index) => {
-      const { values, testingDate } = aggregateReadings(readings);
+    const readings = group.readings.every((reading) => !isBlank(reading.lotBale))
+      ? group.readings
+        .map((reading, index) => ({ ...reading, originalOrder: index }))
+        .sort((left, right) =>
+          compareLotBaleIds(left.lotBale, right.lotBale) || left.originalOrder - right.originalOrder
+        )
+      : group.readings;
+    const runs = [[]];
+
+    for (const reading of readings) {
+      if (reading.serial === 1 && runs[runs.length - 1].length > 0) {
+        runs.push([]);
+      }
+      runs[runs.length - 1].push(reading.values);
+    }
+
+    runs.forEach((runReadings, index) => {
+      const { values, testingDate } = aggregateReadings(runReadings);
       if (Object.keys(values).length === 0 && !testingDate) return;
       batches.push({
         bargainNo: group.bargainNo,

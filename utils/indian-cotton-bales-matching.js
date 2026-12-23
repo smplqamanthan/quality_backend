@@ -86,47 +86,88 @@ export function buildIndianCottonSupplierUpdates(weightShortageRows, resultRows)
 export function buildIndianCottonBalesMismatchSummary(weightShortageRows, resultRows) {
   const balesByBargain = new Map();
   const invalidBargains = new Set();
+  const rowsByBargain = new Map();
+  const skippedRows = [];
   let ignoredRows = 0;
 
   for (const row of weightShortageRows) {
     const bargainNo = extractIndianCottonBargainNoFromPoCode(row["PO CODE"]);
     const bales = Number(row["No of bales"]);
+    const reasons = [];
     if (!bargainNo) {
-      ignoredRows += 1;
-      continue;
+      reasons.push("Invalid or unrecognized PO CODE");
+    } else {
+      const bargainRows = rowsByBargain.get(bargainNo) ?? [];
+      bargainRows.push(row);
+      rowsByBargain.set(bargainNo, bargainRows);
     }
-    if (isBlank(row["No of bales"]) || !Number.isFinite(bales)) {
+
+    if (isBlank(row["No of bales"])) {
+      reasons.push("Missing No of bales");
+    } else if (!Number.isFinite(bales)) {
+      reasons.push("No of bales is not numeric");
+    }
+
+    if (reasons.length > 0) {
       ignoredRows += 1;
+      skippedRows.push({ ...row, "Skip Reason": reasons.join("; ") });
+    }
+
+    if (!bargainNo) continue;
+    if (isBlank(row["No of bales"]) || !Number.isFinite(bales)) {
       invalidBargains.add(bargainNo);
       continue;
     }
-
     balesByBargain.set(bargainNo, (balesByBargain.get(bargainNo) ?? 0) + bales);
   }
 
   const resultsByBargain = new Map();
-  const duplicateResults = new Set();
   for (const row of resultRows) {
     const bargainNo = String(row.BARGAINNO ?? "").trim();
     if (!bargainNo) continue;
 
     const key = canonicalIndianCottonHviBargainNo(bargainNo).toUpperCase();
-    if (resultsByBargain.has(key)) duplicateResults.add(key);
-    else resultsByBargain.set(key, row);
+    const matches = resultsByBargain.get(key) ?? [];
+    matches.push(row);
+    resultsByBargain.set(key, matches);
   }
 
   const categoryCounts = new Map();
-  let skippedBargains = 0;
-  for (const [bargainNo, bales] of balesByBargain) {
-    const result = resultsByBargain.get(bargainNo);
-    if (invalidBargains.has(bargainNo) || !result || duplicateResults.has(bargainNo) || isBlank(result["Original Stock"])) {
-      skippedBargains += 1;
-      continue;
+  const skippedBargainDetails = [];
+  const bargainNumbers = new Set([...balesByBargain.keys(), ...invalidBargains]);
+  for (const bargainNo of bargainNumbers) {
+    const bales = balesByBargain.get(bargainNo) ?? null;
+    const resultMatches = resultsByBargain.get(bargainNo) ?? [];
+    const result = resultMatches[0] ?? null;
+    const reasons = [];
+    if (invalidBargains.has(bargainNo)) {
+      reasons.push("One or more weight shortage rows have a missing or invalid No of bales");
+    }
+    if (resultMatches.length === 0) reasons.push("No matching Indian Cotton Results record");
+    if (resultMatches.length > 1) reasons.push("Multiple Indian Cotton Results records match this bargain");
+    if (result && isBlank(result["Original Stock"])) reasons.push("Original Stock is blank");
+
+    const originalStock = result && !isBlank(result["Original Stock"])
+      ? Number(result["Original Stock"])
+      : null;
+    if (result && originalStock !== null && !Number.isFinite(originalStock)) {
+      reasons.push("Original Stock is not numeric");
     }
 
-    const originalStock = Number(result["Original Stock"]);
-    if (!Number.isFinite(originalStock)) {
-      skippedBargains += 1;
+    if (reasons.length > 0) {
+      const sourceRows = rowsByBargain.get(bargainNo) ?? [];
+      skippedBargainDetails.push({
+        bargainNo,
+        poCodes: [...new Set(sourceRows.map((row) => String(row["PO CODE"] ?? "").trim()).filter(Boolean))].join(", "),
+        weightShortageRowCount: sourceRows.length,
+        totalNoOfBales: bales,
+        skipReason: reasons.join("; "),
+        resultMatches: resultMatches.length,
+        matchingBargainNos: [...new Set(resultMatches.map((row) => String(row.BARGAINNO ?? "").trim()).filter(Boolean))].join(", "),
+        originalStock: result?.["Original Stock"] ?? null,
+        category: result?.Category ?? null,
+        categoryType: result?.["Category Type"] ?? null,
+      });
       continue;
     }
 
@@ -156,12 +197,15 @@ export function buildIndianCottonBalesMismatchSummary(weightShortageRows, result
     }
     categoryCounts.set(key, counts);
   }
-  for (const bargainNo of invalidBargains) {
-    if (!balesByBargain.has(bargainNo)) skippedBargains += 1;
-  }
 
   const categories = [...categoryCounts.values()].sort((left, right) =>
     left.category.localeCompare(right.category) || left.categoryType.localeCompare(right.categoryType)
   );
-  return { categories, ignoredRows, skippedBargains };
+  return {
+    categories,
+    ignoredRows,
+    skippedBargains: skippedBargainDetails.length,
+    skippedRows,
+    skippedBargainDetails,
+  };
 }
