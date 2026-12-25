@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { getImportedCottonStatus } from "../utils/imported-cotton-status.js";
+
+test("defaults an empty new record to unused", () => {
+  assert.equal(getImportedCottonStatus({}), "unused");
+});
+
+test("marks a nonblank zero current stock as used", () => {
+  assert.equal(
+    getImportedCottonStatus({ original_stock: 100, current_stock: 0, planned_stock: 100 }),
+    "used",
+  );
+});
+
+test("marks equal original, current, and balance stocks as unused", () => {
+  assert.equal(
+    getImportedCottonStatus({ original_stock: 100, current_stock: 100, planned_stock: 0 }),
+    "unused",
+  );
+});
+
+test("marks nonzero current stock equal to balance as remaining", () => {
+  assert.equal(
+    getImportedCottonStatus({ original_stock: 100, current_stock: 40, planned_stock: 60 }),
+    "remaining",
+  );
+});
+
+test("marks all other stock combinations as running", () => {
+  assert.equal(
+    getImportedCottonStatus({ original_stock: 100, current_stock: 20, planned_stock: 40 }),
+    "running",
+  );
+});

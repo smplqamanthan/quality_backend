@@ -21,6 +21,10 @@ import {
 } from "../utils/indian-cotton-bales-matching.js";
 import { getIndianCottonTrackerPeriod } from "../utils/indian-cotton-tracker.js";
 import { paginateSupabasePages } from "../utils/supabase-pagination.js";
+import {
+  filterDuplicateWeightShortageRows,
+  weightShortageDuplicateColumns
+} from "../utils/weight-shortage-deduplication.js";
 
 const router = express.Router();
 
@@ -2191,18 +2195,51 @@ router.post("/weight-shortage-details/bulk", async (req, res) => {
   }
 
   let uploaded = 0;
+  let duplicatesSkipped = 0;
+  const seenDuplicateKeys = new Set();
   try {
     const batchSize = 500;
     for (let offset = 0; offset < normalizedRows.length; offset += batchSize) {
       const batch = normalizedRows.slice(offset, offset + batchSize);
+      const poCodes = [...new Set(batch.map((row) => row["PO CODE"]).filter((value) => value !== null))];
+      const hasBlankPoCode = batch.some((row) => row["PO CODE"] === null);
+      const selectColumns = weightShortageDuplicateColumns.map((column) => `"${column}"`).join(",");
+      const candidateQueries = [];
+      if (poCodes.length > 0) {
+        candidateQueries.push((from, to) => supabase
+          .from("weight_shortage_details")
+          .select(selectColumns)
+          .in("PO CODE", poCodes)
+          .range(from, to));
+      }
+      if (hasBlankPoCode) {
+        candidateQueries.push((from, to) => supabase
+          .from("weight_shortage_details")
+          .select(selectColumns)
+          .is("PO CODE", null)
+          .range(from, to));
+      }
+
+      const candidateRowsByQuery = await Promise.all(candidateQueries.map(async (buildPage) => {
+        const candidateRows = [];
+        for await (const page of paginateSupabasePages(buildPage)) {
+          candidateRows.push(...page);
+        }
+        return candidateRows;
+      }));
+      const { rows: rowsToInsert, duplicatesSkipped: batchDuplicatesSkipped } =
+        filterDuplicateWeightShortageRows(batch, candidateRowsByQuery.flat(), seenDuplicateKeys);
+      duplicatesSkipped += batchDuplicatesSkipped;
+      if (rowsToInsert.length === 0) continue;
+
       const { error } = await supabase
         .from("weight_shortage_details")
-        .insert(batch);
+        .insert(rowsToInsert);
       if (error) throw error;
-      uploaded += batch.length;
+      uploaded += rowsToInsert.length;
     }
 
-    res.json({ success: true, uploaded });
+    res.json({ success: true, uploaded, duplicatesSkipped });
   } catch (error) {
     console.error("Weight shortage upload failed:", error);
     res.status(500).json({

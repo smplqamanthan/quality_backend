@@ -10,6 +10,7 @@ const PAGE_PERMISSION_KEYS = [
   "cotton-planning",
   "cotton-distribution",
   "indian-cotton-management",
+  "imported-cotton-management",
   "complaint",
   "dispatch",
   "dispatch-results",
