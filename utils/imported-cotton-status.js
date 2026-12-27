@@ -29,3 +29,10 @@ export function getImportedCottonStatus({ original_stock, current_stock, planned
   }
   return "running";
 }
+
+export function getImportedCottonCreationStatus(values) {
+  if (values.date_of_arrival === null || values.date_of_arrival === undefined || values.date_of_arrival === "") {
+    return "upcoming";
+  }
+  return getImportedCottonStatus(values);
+}

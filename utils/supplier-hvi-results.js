@@ -1,0 +1,148 @@
+const numericColumns = [
+  "no of bales",
+  "fine_mic_below_3.8",
+  "avg_mic",
+  "max_mic",
+  "min_mic",
+  "mic_cv",
+  "len",
+  "ui",
+  "str",
+  "rd",
+  "avg plus_b",
+  "max_b",
+  "min_b",
+  "plus_b_cv",
+  "sfi",
+  "elong",
+  "trash"
+];
+
+const allowedColumns = new Set(["lot_no", "invoice no", ...numericColumns]);
+const integerColumns = new Set(["no of bales", "fine_mic_below_3.8"]);
+const importedCottonHviFields = [
+  { field: "mic", source: "avg_mic", aggregation: "weighted-average" },
+  { field: "max_mic", source: "max_mic", aggregation: "maximum" },
+  { field: "min_mic", source: "min_mic", aggregation: "minimum" },
+  { field: "mic_cv", source: "mic_cv", aggregation: "weighted-average" },
+  { field: "uhml", source: "len", aggregation: "weighted-average" },
+  { field: "ui", source: "ui", aggregation: "weighted-average" },
+  { field: "str", source: "str", aggregation: "weighted-average" },
+  { field: "rd", source: "rd", aggregation: "weighted-average" },
+  { field: "b", source: "avg plus_b", aggregation: "weighted-average" },
+  { field: "max_b", source: "max_b", aggregation: "maximum" },
+  { field: "min_b", source: "min_b", aggregation: "minimum" },
+  { field: "b_cv_percent", source: "plus_b_cv", aggregation: "weighted-average" },
+];
+
+function aggregateSupplierHviValue(rows, source, aggregation) {
+  const values = rows
+    .map((row) => ({
+      value: row[source],
+      weight: row["no of bales"],
+    }))
+    .filter(({ value }) => typeof value === "number" && Number.isFinite(value));
+  if (values.length === 0) return null;
+  if (aggregation === "maximum") {
+    return values.reduce((maximum, { value }) => Math.max(maximum, value), Number.NEGATIVE_INFINITY);
+  }
+  if (aggregation === "minimum") {
+    return values.reduce((minimum, { value }) => Math.min(minimum, value), Number.POSITIVE_INFINITY);
+  }
+
+  const weightedValues = values.filter(({ weight }) =>
+    typeof weight === "number" && Number.isFinite(weight) && weight > 0
+  );
+  const averageValues = weightedValues.length > 0 ? weightedValues : values;
+  const totalWeight = averageValues.reduce(
+    (total, { weight }) => total + (weightedValues.length > 0 ? weight : 1),
+    0
+  );
+  const weightedAverage = averageValues.reduce(
+    (total, { value, weight }) => total + value * (weightedValues.length > 0 ? weight : 1),
+    0
+  ) / totalWeight;
+  return Number(weightedAverage.toFixed(2));
+}
+
+export function buildSupplierHviInvoiceLookup(rows) {
+  const rowsByInvoice = new Map();
+  for (const row of rows) {
+    const invoiceNumbers = new Set(
+      String(row["invoice no"] ?? "")
+        .split(",")
+        .map((invoiceNo) => invoiceNo.trim())
+        .filter(Boolean)
+    );
+    for (const invoiceNo of invoiceNumbers) {
+      const invoiceRows = rowsByInvoice.get(invoiceNo) || [];
+      invoiceRows.push(row);
+      rowsByInvoice.set(invoiceNo, invoiceRows);
+    }
+  }
+
+  return new Map([...rowsByInvoice].map(([invoiceNo, invoiceRows]) => [
+    invoiceNo,
+    Object.fromEntries(importedCottonHviFields.map(({ field, source, aggregation }) => [
+      field,
+      aggregateSupplierHviValue(invoiceRows, source, aggregation),
+    ])),
+  ]));
+}
+
+export function normalizeSupplierHviResults(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { error: "No supplier HVI results provided." };
+  }
+
+  const seenLotNos = new Set();
+  const data = [];
+
+  for (const [index, row] of rows.entries()) {
+    if (!row || typeof row !== "object" || Array.isArray(row)) {
+      return { error: `Row ${index + 1} must be an object.` };
+    }
+
+    const unsupportedColumn = Object.keys(row).find((column) => !allowedColumns.has(column));
+    if (unsupportedColumn) {
+      return { error: `Row ${index + 1} contains an unsupported column: "${unsupportedColumn}".` };
+    }
+
+    const lotNo = typeof row.lot_no === "string" ? row.lot_no.trim() : "";
+    if (!lotNo) {
+      return { error: `Row ${index + 1}: "lot_no" is required.` };
+    }
+    if (seenLotNos.has(lotNo)) {
+      return { error: `Lot "${lotNo}" appears more than once.` };
+    }
+    seenLotNos.add(lotNo);
+
+    const invoiceNo = row["invoice no"];
+    if (invoiceNo !== null && invoiceNo !== undefined && typeof invoiceNo !== "string") {
+      return { error: `Row ${index + 1}: "invoice no" must be text or null.` };
+    }
+
+    const normalizedRow = {
+      lot_no: lotNo,
+      "invoice no": typeof invoiceNo === "string" && invoiceNo.trim() ? invoiceNo.trim() : null
+    };
+    for (const column of numericColumns) {
+      const value = row[column];
+      if (value === null || value === undefined) {
+        normalizedRow[column] = null;
+        continue;
+      }
+      if (
+        typeof value !== "number" ||
+        !Number.isFinite(value) ||
+        (integerColumns.has(column) && !Number.isInteger(value))
+      ) {
+        return { error: `Row ${index + 1}: "${column}" must be a valid ${integerColumns.has(column) ? "integer" : "number"} or null.` };
+      }
+      normalizedRow[column] = value;
+    }
+    data.push(normalizedRow);
+  }
+
+  return { data };
+}

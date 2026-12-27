@@ -1,8 +1,16 @@
 import express from "express";
 import { supabase } from "../supabase/client.js";
 import { paginateSupabasePages } from "../utils/supabase-pagination.js";
-import { getImportedCottonStatus } from "../utils/imported-cotton-status.js";
+import { getImportedCottonCreationStatus, getImportedCottonStatus } from "../utils/imported-cotton-status.js";
 import { buildImportedCottonStockMismatches } from "../utils/imported-cotton-stock-mismatches.js";
+import { normalizeLotNowCurrentStockRows } from "../utils/lot-now-current-stock.js";
+import { buildSupplierHviInvoiceLookup } from "../utils/supplier-hvi-results.js";
+import {
+  buildImportedCottonArrivalDateLookup,
+  buildLotNowCurrentStockArrivalDateLookup,
+  buildLotNowCurrentStockInvoiceArrivalDateLookup,
+  normalizeLotNowCurrentStockLotNo,
+} from "../utils/lot-now-current-stock-arrival-dates.js";
 
 const router = express.Router();
 
@@ -70,6 +78,120 @@ const importedCottonTextColumns = new Set(importedCottonColumns.filter((column) 
   column !== "supplier_data_received"
 ));
 const importedCottonIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function getSupplierHviByInvoice() {
+  const supplierHviRows = [];
+  for await (const page of paginateSupabasePages((from, to) => supabase
+    .from("supplier_hvi_results")
+    .select("*")
+    .order("lot_no", { ascending: true })
+    .range(from, to))) {
+    supplierHviRows.push(...page);
+  }
+  return buildSupplierHviInvoiceLookup(supplierHviRows);
+}
+
+function includeSupplierHviData(records, supplierHviByInvoice) {
+  return records.map((record) => {
+    const invoiceNo = String(record.invoice_no ?? "").trim();
+    const supplierHviValues = supplierHviByInvoice.get(invoiceNo);
+    const availableSupplierHviValues = supplierHviValues
+      ? Object.fromEntries(Object.entries(supplierHviValues).filter(([, value]) => value !== null))
+      : {};
+    return {
+      ...record,
+      ...availableSupplierHviValues,
+      supplier_data_received: record.supplier_data_received === true || Boolean(supplierHviValues),
+    };
+  });
+}
+
+router.get("/lot-now-current-stock/records", async (req, res) => {
+  try {
+    const data = [];
+    for await (const page of paginateSupabasePages((from, to) => supabase
+      .rpc("get_lot_now_current_stock_records")
+      .order("as_on_date", { ascending: false })
+      .order("id", { ascending: true })
+      .range(from, to))) {
+      data.push(...page);
+    }
+
+    const arrivalDateMatch = req.query.arrivalDateMatch === "invoice-no"
+      ? "invoice-no"
+      : "po-code";
+    if (req.query.includeArrivalDate === "true" || req.query.arrivalDateMatch === "invoice-no") {
+      const weightShortageRows = [];
+      for await (const page of paginateSupabasePages((from, to) => supabase
+        .from("weight_shortage_details")
+        .select(arrivalDateMatch === "invoice-no" ? '"INVOICE NO", "MRN DATE"' : '"PO CODE", "MRN DATE"')
+        .range(from, to))) {
+        weightShortageRows.push(...page);
+      }
+
+      const arrivalDatesByLotNo = arrivalDateMatch === "invoice-no"
+        ? buildLotNowCurrentStockInvoiceArrivalDateLookup(weightShortageRows)
+        : buildLotNowCurrentStockArrivalDateLookup(weightShortageRows);
+
+      let importedCottonArrivalDatesByLotNo = new Map();
+      if (arrivalDateMatch === "invoice-no") {
+        const importedCottonRows = [];
+        for await (const page of paginateSupabasePages((from, to) => supabase
+          .from("imported_cotton_details")
+          .select("lot_now, date_of_arrival")
+          .range(from, to))) {
+          importedCottonRows.push(...page);
+        }
+        importedCottonArrivalDatesByLotNo = buildImportedCottonArrivalDateLookup(importedCottonRows);
+      }
+
+      for (const record of data) {
+        const lotNo = arrivalDateMatch === "invoice-no"
+          ? String(record.lot_no ?? "").trim().toUpperCase()
+          : normalizeLotNowCurrentStockLotNo(record.lot_no);
+        record.arrival_date = arrivalDatesByLotNo.get(lotNo)
+          ?? importedCottonArrivalDatesByLotNo.get(lotNo)
+          ?? null;
+      }
+    }
+
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error("Lot Now Stock fetch failed:", error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.post("/lot-now-current-stock/replace", async (req, res) => {
+  let rows;
+  try {
+    rows = normalizeLotNowCurrentStockRows(req.body?.rows);
+  } catch (error) {
+    return res.status(400).json({ success: false, error: error.message });
+  }
+
+  try {
+    const { data, error } = await supabase.rpc("replace_lot_now_current_stock", {
+      p_rows: rows,
+    });
+    if (error) throw error;
+    res.json({ success: true, uploaded: data });
+  } catch (error) {
+    console.error("Lot Now Stock replacement failed:", error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.post("/lot-now-current-stock/sync-imported-current-stock", async (_req, res) => {
+  try {
+    const { data, error } = await supabase.rpc("sync_imported_cotton_current_stock_from_lots", {});
+    if (error) throw error;
+    res.json({ success: true, updated: data });
+  } catch (error) {
+    console.error("Lot Now Stock current-stock refresh failed:", error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
 
 function normalizeImportedCottonValues(values) {
   if (!values || typeof values !== "object" || Array.isArray(values)) {
@@ -183,7 +305,8 @@ router.get("/imported-cotton/records", async (_req, res) => {
       data.push(...page);
     }
 
-    res.json({ success: true, data });
+    const supplierHviByInvoice = await getSupplierHviByInvoice();
+    res.json({ success: true, data: includeSupplierHviData(data, supplierHviByInvoice) });
   } catch (error) {
     console.error("Imported cotton fetch failed:", error);
     res.status(500).json({ success: false, error: error.message });
@@ -195,11 +318,13 @@ router.post("/imported-cotton/records", async (req, res) => {
   if (result.error) return res.status(400).json({ success: false, error: result.error });
 
   try {
+    const status = getImportedCottonCreationStatus(result.values);
     const { data, error } = await supabase
       .from("imported_cotton_details")
       .insert({
         ...result.values,
-        status: getImportedCottonStatus(result.values),
+        balance: status === "upcoming" ? null : result.values.balance,
+        status,
       })
       .select("*")
       .single();

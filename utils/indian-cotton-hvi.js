@@ -154,16 +154,18 @@ export function groupIndianCottonHviReadings(rows) {
           compareLotBaleIds(left.lotBale, right.lotBale) || left.originalOrder - right.originalOrder
         )
       : group.readings;
-    const runs = [[]];
+    const runs = [{ readings: [], isRetest: false }];
 
     for (const reading of readings) {
-      if (reading.serial === 1 && runs[runs.length - 1].length > 0) {
-        runs.push([]);
+      if (reading.serial === 1 && runs[runs.length - 1].readings.length > 0) {
+        runs.push({ readings: [], isRetest: false });
       }
-      runs[runs.length - 1].push(reading.values);
+      const run = runs[runs.length - 1];
+      run.readings.push(reading.values);
+      if (/retest/i.test(String(reading.lotId ?? ""))) run.isRetest = true;
     }
 
-    runs.forEach((runReadings, index) => {
+    runs.forEach(({ readings: runReadings, isRetest }, index) => {
       const { values, testingDate } = aggregateReadings(runReadings);
       if (Object.keys(values).length === 0 && !testingDate) return;
       batches.push({
@@ -171,7 +173,8 @@ export function groupIndianCottonHviReadings(rows) {
         canonicalBargainNo,
         runNumber: index + 1,
         values,
-        testingDate
+        testingDate,
+        isRetest
       });
     });
   }

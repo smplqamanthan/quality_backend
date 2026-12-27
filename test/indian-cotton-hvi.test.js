@@ -97,11 +97,23 @@ test("keeps a date-only batch so Testing Date can be filled independently", () =
     canonicalBargainNo: "25GJ235074",
     runNumber: 1,
     values: {},
-    testingDate: "2026-03-04"
+    testingDate: "2026-03-04",
+    isRetest: false
   }]);
 });
 
-test("overwrites existing HVI parameter values with supplied values and excludes Testing Date", () => {
+test("marks HVI batches as retests when LotID contains retest", () => {
+  const { batches } = groupIndianCottonHviReadings([{
+    rowNumber: 2,
+    lotId: "VFB_S-6 PCP_25GJ235074 RETEST",
+    baleId: "1/1",
+    values: { LEN: 30 }
+  }]);
+
+  assert.equal(batches[0].isRetest, true);
+});
+
+test("builds HVI parameter updates from supplied values and excludes Testing Date", () => {
   assert.deepEqual(
     getIndianCottonHviUpdateValues({
       LEN: 30,
@@ -115,7 +127,7 @@ test("overwrites existing HVI parameter values with supplied values and excludes
   );
 });
 
-test("overwrites Testing Date with the uploaded value independently of HVI parameters", () => {
+test("returns the uploaded Testing Date independently of HVI parameters", () => {
   assert.equal(getIndianCottonHviTestingDateUpdateValue("2026-03-05"), "2026-03-05");
   assert.equal(getIndianCottonHviTestingDateUpdateValue(null), null);
 });
