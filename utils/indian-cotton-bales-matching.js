@@ -83,7 +83,7 @@ export function buildIndianCottonSupplierUpdates(weightShortageRows, resultRows)
   };
 }
 
-export function buildIndianCottonBalesMismatchSummary(weightShortageRows, resultRows) {
+export function buildIndianCottonBalesMismatchSummary(weightShortageRows, resultRows, ignoredBargainNos = []) {
   const balesByBargain = new Map();
   const invalidBargains = new Set();
   const rowsByBargain = new Map();
@@ -134,6 +134,9 @@ export function buildIndianCottonBalesMismatchSummary(weightShortageRows, result
 
   const categoryCounts = new Map();
   const skippedBargainDetails = [];
+  const ignoredBargains = new Set(ignoredBargainNos.map((bargainNo) =>
+    canonicalIndianCottonHviBargainNo(String(bargainNo).trim()).toUpperCase()
+  ));
   const bargainNumbers = new Set([...balesByBargain.keys(), ...invalidBargains]);
   for (const bargainNo of bargainNumbers) {
     const bales = balesByBargain.get(bargainNo) ?? null;
@@ -183,17 +186,26 @@ export function buildIndianCottonBalesMismatchSummary(weightShortageRows, result
       matchingBargains: 0,
       mismatchedBargains: 0,
       mismatches: [],
+      ignoredMismatches: [],
     };
 
-    counts.checkedBargains += 1;
-    if (Math.abs(bales - originalStock) < 1e-9) counts.matchingBargains += 1;
+    if (Math.abs(bales - originalStock) < 1e-9) {
+      counts.checkedBargains += 1;
+      counts.matchingBargains += 1;
+    }
     else {
-      counts.mismatchedBargains += 1;
-      counts.mismatches.push({
+      const mismatch = {
         bargainNo: String(result.BARGAINNO).trim(),
         originalStock,
         noOfBales: bales,
-      });
+      };
+      if (ignoredBargains.has(canonicalIndianCottonHviBargainNo(mismatch.bargainNo).toUpperCase())) {
+        counts.ignoredMismatches.push(mismatch);
+      } else {
+        counts.checkedBargains += 1;
+        counts.mismatchedBargains += 1;
+        counts.mismatches.push(mismatch);
+      }
     }
     categoryCounts.set(key, counts);
   }

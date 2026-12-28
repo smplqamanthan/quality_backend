@@ -1,9 +1,6 @@
 export const weightShortageDuplicateColumns = [
   "PO CODE",
-  "MRN CODE",
   "INVOICE NO",
-  "INVOICE DATE",
-  "No of bales",
 ];
 
 function normalizeDuplicateValue(column, value) {
@@ -11,13 +8,7 @@ function normalizeDuplicateValue(column, value) {
     return null;
   }
 
-  if (column === "No of bales") {
-    const numericValue = Number(value);
-    return Number.isFinite(numericValue) ? numericValue : String(value).trim();
-  }
-
-  const text = String(value).trim();
-  return column === "INVOICE DATE" ? text.slice(0, 10) : text;
+  return String(value).trim();
 }
 
 export function getWeightShortageDuplicateKey(row) {

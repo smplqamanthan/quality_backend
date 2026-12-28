@@ -190,14 +190,15 @@ test("compares aggregate results independent of object key order", () => {
   assert.equal(indianCottonHviResultsMatch({ LEN: 30 }, { LEN: 31 }), false);
 });
 
-test("chooses the most frequent color grade and rejects BaleID serials outside 1-30", () => {
+test("chooses the most frequent color grade and accepts BaleID serials above 30", () => {
   const { batches, invalidBaleIds } = groupIndianCottonHviReadings([
     { rowNumber: 2, lotId: "25GJ235074", baleId: 1, values: { CG: "31-2" } },
     { rowNumber: 3, lotId: "25GJ235074", baleId: 2, values: { CG: "41-1" } },
     { rowNumber: 4, lotId: "25GJ235074", baleId: 3, values: { CG: "31-2" } },
-    { rowNumber: 5, lotId: "25GJ235074", baleId: 31, values: { CG: "41-2" } }
+    { rowNumber: 5, lotId: "25GJ235074", baleId: 31, values: { CG: "41-2" } },
+    { rowNumber: 6, lotId: "25GJ235074", baleId: 0, values: { CG: "41-2" } }
   ]);
 
   assert.equal(batches[0].values.CG, "31-2");
-  assert.deepEqual(invalidBaleIds, [{ row: 5, lotId: "25GJ235074", baleId: "31" }]);
+  assert.deepEqual(invalidBaleIds, [{ row: 6, lotId: "25GJ235074", baleId: "0" }]);
 });

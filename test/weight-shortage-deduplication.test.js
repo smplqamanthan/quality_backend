@@ -10,7 +10,7 @@ const existingRow = {
   "No of bales": 10,
 };
 
-test("skips a weight shortage row when all duplicate fields match", () => {
+test("skips a weight shortage row when PO CODE and INVOICE NO match", () => {
   const result = filterDuplicateWeightShortageRows(
     [{ ...existingRow, "No of bales": "10.00" }],
     [existingRow],
@@ -19,24 +19,37 @@ test("skips a weight shortage row when all duplicate fields match", () => {
   assert.deepEqual(result, { rows: [], duplicatesSkipped: 1 });
 });
 
-test("accepts a weight shortage row when any duplicate field differs", () => {
-  const changes = [
-    ["PO CODE", "PO-2"],
-    ["MRN CODE", "MRN-2"],
-    ["INVOICE NO", "INV-2"],
-    ["INVOICE DATE", "2026-02-01"],
-    ["No of bales", 11],
-  ];
+test("skips same PO CODE and INVOICE NO even when other fields differ", () => {
+  const result = filterDuplicateWeightShortageRows(
+    [{ ...existingRow, "MRN CODE": "MRN-2", "No of bales": 11 }],
+    [existingRow],
+  );
 
-  for (const [column, value] of changes) {
-    const result = filterDuplicateWeightShortageRows(
-      [{ ...existingRow, [column]: value }],
-      [existingRow],
-    );
+  assert.deepEqual(result, { rows: [], duplicatesSkipped: 1 });
+});
 
-    assert.equal(result.rows.length, 1, `${column} differences must not count as duplicates`);
-    assert.equal(result.duplicatesSkipped, 0);
-  }
+test("accepts the same invoice number when PO CODE differs", () => {
+  const result = filterDuplicateWeightShortageRows(
+    [{ ...existingRow, "PO CODE": "PO-2" }],
+    [existingRow],
+  );
+
+  assert.deepEqual(result, {
+    rows: [{ ...existingRow, "PO CODE": "PO-2" }],
+    duplicatesSkipped: 0,
+  });
+});
+
+test("accepts the same PO CODE when invoice number differs", () => {
+  const result = filterDuplicateWeightShortageRows(
+    [{ ...existingRow, "INVOICE NO": "INV-2" }],
+    [existingRow],
+  );
+
+  assert.deepEqual(result, {
+    rows: [{ ...existingRow, "INVOICE NO": "INV-2" }],
+    duplicatesSkipped: 0,
+  });
 });
 
 test("skips duplicates repeated within the same upload", () => {

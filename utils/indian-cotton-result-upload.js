@@ -45,11 +45,43 @@ export const lotRetestResultColumns = [
   "Testing Date"
 ];
 
+const indianCottonHviResultValueColumns = [
+  "SCI",
+  "MIC",
+  "MIC CV%",
+  "LEN",
+  "UNF"
+];
+
+const indianCottonHviUploadColumns = new Set([
+  ...indianCottonHviResultValueColumns,
+  "SFI",
+  "STR",
+  "ELG",
+  "Rd",
+  "B",
+  "CG",
+  "Testing Date"
+]);
+
 export function hasIndianCottonResults(row) {
   return indianCottonResultValueColumns.some((column) => {
     const value = row?.[column];
     return value !== null && value !== undefined && !(typeof value === "string" && value.trim() === "");
   });
+}
+
+export function hasIndianCottonHviResults(row) {
+  return indianCottonHviResultValueColumns.some((column) => {
+    const value = row?.[column];
+    return value !== null && value !== undefined && !(typeof value === "string" && value.trim() === "");
+  });
+}
+
+export function isIndianCottonHviUpload(columns) {
+  return Array.isArray(columns) &&
+    columns.some((column) => indianCottonHviResultValueColumns.includes(column)) &&
+    columns.every((column) => indianCottonHviUploadColumns.has(column));
 }
 
 export function isIndianCottonRetest(existingTestingDate, incomingTestingDate, forcedRetest = false) {
@@ -66,6 +98,11 @@ export function isIndianCottonRetest(existingTestingDate, incomingTestingDate, f
   const existingDate = String(existingTestingDate).slice(0, 10);
   const incomingDate = String(incomingTestingDate).slice(0, 10);
   return existingDate !== "" && incomingDate !== "" && existingDate !== incomingDate;
+}
+
+export function shouldSaveIndianCottonRetest(existing, incoming, isHviUpload) {
+  return isIndianCottonRetest(existing?.["Testing Date"], incoming?.["Testing Date"]) &&
+    (!isHviUpload || hasIndianCottonHviResults(existing));
 }
 
 export function createLotRetestResult(bargainNo, values) {

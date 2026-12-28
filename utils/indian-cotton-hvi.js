@@ -11,25 +11,25 @@ function roundToTwoDecimals(value) {
 
 function parseBaleSerial(value) {
   if (typeof value === "number") {
-    return Number.isInteger(value) && value >= 1 && value <= 30 ? value : null;
+    return Number.isSafeInteger(value) && value >= 1 ? value : null;
   }
 
   const text = String(value ?? "").trim();
   const directNumber = Number(text);
-  if (text && Number.isInteger(directNumber)) {
-    return directNumber >= 1 && directNumber <= 30 ? directNumber : null;
+  if (text && Number.isSafeInteger(directNumber)) {
+    return directNumber >= 1 ? directNumber : null;
   }
 
   const fraction = /^(\d+)\s*\/\s*\d+$/.exec(text);
   if (fraction) {
     const serial = Number(fraction[1]);
-    return serial >= 1 && serial <= 30 ? serial : null;
+    return Number.isSafeInteger(serial) && serial >= 1 ? serial : null;
   }
 
   const numericParts = text.match(/\d+/g);
   if (!numericParts?.length) return null;
   const serial = Number(numericParts[numericParts.length - 1]);
-  return Number.isSafeInteger(serial) && serial >= 1 && serial <= 30 ? serial : null;
+  return Number.isSafeInteger(serial) && serial >= 1 ? serial : null;
 }
 
 function compareLotBaleIds(left, right) {

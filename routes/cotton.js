@@ -28,7 +28,11 @@ import {
 import {
   createLotRetestResult,
   getUnsupportedLotRetestColumns,
+  hasIndianCottonHviResults,
   hasIndianCottonResults,
+  indianCottonResultValueColumns,
+  isIndianCottonHviUpload,
+  shouldSaveIndianCottonRetest,
   isIndianCottonRetest
 } from "../utils/indian-cotton-result-upload.js";
 import { normalizeSupplierHviResults } from "../utils/supplier-hvi-results.js";
@@ -2327,6 +2331,11 @@ router.get("/weight-shortage-details/search", async (req, res) => {
 router.get("/weight-shortage-details/mismatches", async (_req, res) => {
   const weightShortageRows = [];
   try {
+    const { data: ignoredBargains, error: ignoredBargainsError } = await supabase
+      .from("weight_shortage_bale_mismatch_ignores")
+      .select("bargain_no");
+    if (ignoredBargainsError) throw ignoredBargainsError;
+
     for await (const data of paginateSupabasePages((from, to) => supabase
       .from("weight_shortage_details")
       .select('id, "PO CODE", "PO DATE", "MRN CODE", "MRN DATE", "INVOICE NO", "INVOICE DATE", "SUPPLIER", "VARIETY", "ITEM TYPE", "ITEM NAME", "INVOICE QTY", "INVOICE BALES", "quantity (kg)", "No of bales", created_at')
@@ -2352,10 +2361,43 @@ router.get("/weight-shortage-details/mismatches", async (_req, res) => {
 
     res.json({
       success: true,
-      ...buildIndianCottonBalesMismatchSummary(weightShortageRows, resultRows),
+      ...buildIndianCottonBalesMismatchSummary(
+        weightShortageRows,
+        resultRows,
+        ignoredBargains.map(({ bargain_no }) => bargain_no),
+      ),
     });
   } catch (error) {
     console.error("Indian cotton bales mismatch report failed:", error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.put("/weight-shortage-details/mismatches/:bargainNo/ignore", async (req, res) => {
+  const bargainNo = String(req.params.bargainNo ?? "").trim();
+  const ignored = req.body?.ignored;
+  if (!/^[a-z0-9]+$/i.test(bargainNo)) {
+    return res.status(400).json({ success: false, error: "A valid BARGAINNO is required." });
+  }
+  if (typeof ignored !== "boolean") {
+    return res.status(400).json({ success: false, error: "Ignored must be a boolean." });
+  }
+
+  const canonicalBargainNo = canonicalIndianCottonHviBargainNo(bargainNo).toUpperCase();
+  try {
+    const result = ignored
+      ? await supabase
+        .from("weight_shortage_bale_mismatch_ignores")
+        .upsert({ bargain_no: canonicalBargainNo }, { onConflict: "bargain_no" })
+      : await supabase
+        .from("weight_shortage_bale_mismatch_ignores")
+        .delete()
+        .eq("bargain_no", canonicalBargainNo);
+    if (result.error) throw result.error;
+
+    res.json({ success: true, bargainNo: canonicalBargainNo, ignored });
+  } catch (error) {
+    console.error("Indian cotton bale mismatch ignore update failed:", error);
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -2841,7 +2883,7 @@ router.post("/indian-cotton-results/hvi-import", async (req, res) => {
         const hasRetestOption = group.options.some((option) =>
           isIndianCottonRetest(existing["Testing Date"], option.testingDate, option.isRetest)
         );
-        if (hasIndianCottonResults(existing) && !hasRetestOption) {
+        if (hasIndianCottonHviResults(existing) && !hasRetestOption) {
           duplicateBargains.push(group.bargainNo);
           continue;
         }
@@ -2859,7 +2901,7 @@ router.post("/indian-cotton-results/hvi-import", async (req, res) => {
         });
         retested += 1;
         retestedBargains.push(group.bargainNo);
-      } else if (hasIndianCottonResults(existing) && hasIndianCottonResults(group.values)) {
+      } else if (hasIndianCottonHviResults(existing) && hasIndianCottonHviResults(group.values)) {
         duplicateBargains.push(group.bargainNo);
       } else if (await updateIndianCottonHviValues(existing, group.values, group.testingDate)) {
         updated += 1;
@@ -2969,7 +3011,7 @@ router.post("/indian-cotton-results/hvi-import/resolve", async (req, res) => {
         });
         retested += 1;
         retestedBargains.push(row.bargainNo);
-      } else if (hasIndianCottonResults(existing) && hasIndianCottonResults(row.values)) {
+      } else if (hasIndianCottonHviResults(existing) && hasIndianCottonHviResults(row.values)) {
         duplicateBargains.push(row.bargainNo);
       } else if (await updateIndianCottonHviValues(existing, row.values, row.testingDate)) {
         updated += 1;
@@ -3002,6 +3044,7 @@ router.post("/indian-cotton-results/update-bulk", async (req, res) => {
 
   let normalizedRows;
   let updateColumns;
+  let isHviUpload = false;
   try {
     const uploadColumns = Object.keys(rows[0] || {});
     if (!uploadColumns.includes("BARGAINNO")) {
@@ -3014,6 +3057,7 @@ router.post("/indian-cotton-results/update-bulk", async (req, res) => {
     }
 
     updateColumns = uploadColumns.filter((column) => column !== "BARGAINNO");
+    isHviUpload = isIndianCottonHviUpload(updateColumns);
     if (updateColumns.length === 0) {
       throw new Error("The upload template must include at least one Indian Cotton Results column.");
     }
@@ -3127,7 +3171,13 @@ router.post("/indian-cotton-results/update-bulk", async (req, res) => {
     for (const row of normalizedRows) {
       const existing = existingRows.get(row.bargainNo);
       if (!existing) continue;
-      if (isIndianCottonRetest(existing["Testing Date"], row.values["Testing Date"])) {
+      const hasExistingResults = isHviUpload
+        ? hasIndianCottonHviResults(existing)
+        : hasIndianCottonResults(existing);
+      const hasIncomingResults = isHviUpload
+        ? hasIndianCottonHviResults(row.values)
+        : hasIndianCottonResults(row.values);
+      if (shouldSaveIndianCottonRetest(existing, row.values, isHviUpload)) {
         await saveLotRetestResult(existing.BARGAINNO, row.values);
         retested += 1;
         retestedBargains.push(row.bargainNo);
@@ -3137,7 +3187,7 @@ router.post("/indian-cotton-results/update-bulk", async (req, res) => {
         }
         continue;
       }
-      if (hasIndianCottonResults(existing) && hasIndianCottonResults(row.values)) {
+      if (hasExistingResults && hasIncomingResults) {
         duplicateBargains.push(row.bargainNo);
         continue;
       }
@@ -3148,7 +3198,15 @@ router.post("/indian-cotton-results/update-bulk", async (req, res) => {
           updateValues[column] = row.values[column];
         } else if (
           !isBlankIndianCottonValue(row.values[column]) &&
-          isBlankIndianCottonValue(existing[column])
+          (
+            isBlankIndianCottonValue(existing[column]) ||
+            (
+              isHviUpload &&
+              !hasExistingResults &&
+              hasIncomingResults &&
+              column === "Testing Date"
+            )
+          )
         ) {
           updateValues[column] = row.values[column];
         }
@@ -3324,9 +3382,14 @@ router.post("/indian-cotton-results/column-updater/upload", async (req, res) => 
 
   let updated = 0;
   let unchanged = 0;
+  let arrivalUpdated = 0;
+  let arrivalRecordMissing = 0;
   try {
     const existingRows = new Set();
     const duplicateExistingBargainNos = new Set();
+    const arrivalUpdateColumns = updateColumns.filter((column) => cottonArrivalColumns.includes(column));
+    const arrivalRowsByBargain = new Map();
+    const duplicateArrivalBargainNos = new Set();
     const batchSize = 200;
     for (let offset = 0; offset < normalizedRows.length; offset += batchSize) {
       const batch = normalizedRows.slice(offset, offset + batchSize);
@@ -3340,6 +3403,23 @@ router.post("/indian-cotton-results/column-updater/upload", async (req, res) => 
         const bargainNo = String(row.BARGAINNO ?? "").trim();
         if (existingRows.has(bargainNo)) duplicateExistingBargainNos.add(bargainNo);
         existingRows.add(bargainNo);
+      }
+
+      if (arrivalUpdateColumns.length > 0) {
+        const arrivalBargainVariants = [...new Set(batch.flatMap((row) =>
+          indianCottonHviBargainNoVariants(row.bargainNo)
+        ))];
+        const { data: arrivalRows, error: arrivalError } = await supabase
+          .from("cotton_arrival")
+          .select('"BARGAINNO"')
+          .in("BARGAINNO", arrivalBargainVariants);
+        if (arrivalError) throw arrivalError;
+
+        for (const arrivalRow of arrivalRows) {
+          const key = canonicalIndianCottonHviBargainNo(String(arrivalRow.BARGAINNO ?? "").trim()).toUpperCase();
+          if (arrivalRowsByBargain.has(key)) duplicateArrivalBargainNos.add(key);
+          else arrivalRowsByBargain.set(key, String(arrivalRow.BARGAINNO).trim());
+        }
       }
     }
 
@@ -3356,6 +3436,12 @@ router.post("/indian-cotton-results/column-updater/upload", async (req, res) => 
       return res.status(409).json({
         success: false,
         error: `Resolve duplicate BARGAINNO records before updating: ${[...duplicateExistingBargainNos].slice(0, 10).join(", ")}.`
+      });
+    }
+    if (duplicateArrivalBargainNos.size > 0) {
+      return res.status(409).json({
+        success: false,
+        error: `Resolve duplicate Cotton Arrival BARGAINNO records before updating: ${[...duplicateArrivalBargainNos].slice(0, 10).join(", ")}.`
       });
     }
 
@@ -3375,13 +3461,51 @@ router.post("/indian-cotton-results/column-updater/upload", async (req, res) => 
         throw new Error(`BARGAINNO "${row.bargainNo}" could not be updated uniquely.`);
       }
       updated += 1;
+
+      if (arrivalUpdateColumns.length > 0) {
+        const arrivalValues = Object.fromEntries(arrivalUpdateColumns
+          .filter((column) => Object.prototype.hasOwnProperty.call(row.values, column))
+          .map((column) => [column, row.values[column]]));
+        if (Object.keys(arrivalValues).length > 0) {
+          const arrivalKey = canonicalIndianCottonHviBargainNo(row.bargainNo).toUpperCase();
+          const arrivalBargainNo = arrivalRowsByBargain.get(arrivalKey);
+          if (!arrivalBargainNo) {
+            arrivalRecordMissing += 1;
+            continue;
+          }
+
+          const { data: updatedArrivalRows, error: updateArrivalError } = await supabase
+            .from("cotton_arrival")
+            .update(arrivalValues)
+            .eq("BARGAINNO", arrivalBargainNo)
+            .select('"BARGAINNO"');
+          if (updateArrivalError) {
+            throw new Error(
+              `Indian Cotton Results was updated for ${updated} bargain(s), but Cotton Arrival update failed: ${updateArrivalError.message}`
+            );
+          }
+          if (!updatedArrivalRows || updatedArrivalRows.length !== 1) {
+            throw new Error(
+              `Indian Cotton Results was updated for ${updated} bargain(s), but Cotton Arrival BARGAINNO "${arrivalBargainNo}" could not be updated uniquely.`
+            );
+          }
+          arrivalUpdated += 1;
+        }
+      }
     }
 
-    res.json({ success: true, updated, unchanged, total: normalizedRows.length });
+    res.json({
+      success: true,
+      updated,
+      unchanged,
+      arrivalUpdated,
+      arrivalRecordMissing,
+      total: normalizedRows.length
+    });
   } catch (err) {
     console.error("Indian cotton column updater upload failed:", err);
     const error = updated > 0
-      ? `Column updater stopped after updating ${updated} bargains: ${err.message}`
+      ? `Column updater stopped after updating ${updated} bargains and syncing ${arrivalUpdated} Cotton Arrival rows: ${err.message}`
       : err.message;
     res.status(500).json({ success: false, error });
   }
