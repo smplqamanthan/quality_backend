@@ -146,3 +146,31 @@ export function normalizeSupplierHviResults(rows) {
 
   return { data };
 }
+
+export function normalizeSupplierHviLotPlanningUpdate(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { error: "Lot planning details must be an object." };
+  }
+
+  const invoiceNo = typeof value.invoice_no === "string" ? value.invoice_no.trim() : "";
+  const lotNo = typeof value.lot_no === "string" ? value.lot_no.trim() : "";
+  if (!invoiceNo) return { error: "Invoice number is required." };
+  if (!lotNo) return { error: "Lot number is required." };
+
+  if (typeof value.planned_stock !== "number" || !Number.isFinite(value.planned_stock) || value.planned_stock < 0) {
+    return { error: "Planned stock must be a non-negative number." };
+  }
+  if (typeof value.issue_to_unit !== "string" || typeof value.product !== "string") {
+    return { error: "Issue to Unit and Product must be text." };
+  }
+
+  return {
+    data: {
+      invoice_no: invoiceNo,
+      lot_no: lotNo,
+      planned_stock: value.planned_stock,
+      issue_to_unit: value.issue_to_unit.trim() || null,
+      product: value.product.trim() || null,
+    },
+  };
+}

@@ -35,7 +35,10 @@ import {
   shouldSaveIndianCottonRetest,
   isIndianCottonRetest
 } from "../utils/indian-cotton-result-upload.js";
-import { normalizeSupplierHviResults } from "../utils/supplier-hvi-results.js";
+import {
+  normalizeSupplierHviLotPlanningUpdate,
+  normalizeSupplierHviResults,
+} from "../utils/supplier-hvi-results.js";
 import { normalizeCottonGrade } from "../utils/cotton-grades.js";
 import { normalizeHviGradeDistributionRows } from "../utils/hvi-grade-distribution.js";
 
@@ -4289,6 +4292,42 @@ router.post("/cotton/supplier-hvi-results", async (req, res) => {
     });
   } catch (error) {
     console.error("Supplier HVI results update failed:", error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.put("/cotton/supplier-hvi-lot-planning", async (req, res) => {
+  const normalized = normalizeSupplierHviLotPlanningUpdate(req.body);
+  if (normalized.error) {
+    return res.status(400).json({ success: false, error: normalized.error });
+  }
+
+  try {
+    const { data, error } = await supabase.rpc("update_supplier_hvi_lot_planning", {
+      p_invoice_no: normalized.data.invoice_no,
+      p_lot_no: normalized.data.lot_no,
+      p_planned_stock: normalized.data.planned_stock,
+      p_issue_to_unit: normalized.data.issue_to_unit,
+      p_product: normalized.data.product,
+    });
+    if (error) throw error;
+    if (
+      !data ||
+      typeof data.supplier_rows_updated !== "number" ||
+      typeof data.imported_cotton_rows_updated !== "number"
+    ) {
+      throw new Error("Lot planning synchronization returned invalid update counts.");
+    }
+
+    res.json({
+      success: true,
+      data: {
+        supplierRowsUpdated: data.supplier_rows_updated,
+        importedCottonUpdated: data.imported_cotton_rows_updated,
+      },
+    });
+  } catch (error) {
+    console.error("Supplier HVI lot planning update failed:", error);
     res.status(500).json({ success: false, error: error.message });
   }
 });

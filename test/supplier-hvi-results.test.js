@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildSupplierHviInvoiceLookup,
+  normalizeSupplierHviLotPlanningUpdate,
   normalizeSupplierHviResults,
 } from "../utils/supplier-hvi-results.js";
 
@@ -105,4 +106,29 @@ test("aggregates supplier HVI values by invoice for imported cotton details", ()
     { "invoice no": "INV-3", "no of bales": null, avg_mic: 3.5 },
   ]);
   assert.equal(supplierHviWithoutBaleCounts.get("INV-3").mic, 3.3);
+});
+
+test("normalizes lot planning updates and rejects invalid values", () => {
+  assert.deepEqual(normalizeSupplierHviLotPlanningUpdate({
+    invoice_no: " INV-1 ",
+    lot_no: " LOT-1 ",
+    planned_stock: 125.5,
+    issue_to_unit: " Unit A ",
+    product: " ",
+  }), {
+    data: {
+      invoice_no: "INV-1",
+      lot_no: "LOT-1",
+      planned_stock: 125.5,
+      issue_to_unit: "Unit A",
+      product: null,
+    },
+  });
+  assert.match(normalizeSupplierHviLotPlanningUpdate({
+    invoice_no: "INV-1",
+    lot_no: "LOT-1",
+    planned_stock: -1,
+    issue_to_unit: "",
+    product: "",
+  }).error, /non-negative/);
 });
