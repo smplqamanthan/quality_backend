@@ -83,10 +83,21 @@ export function buildSupplierHviInvoiceLookup(rows) {
 
   return new Map([...rowsByInvoice].map(([invoiceNo, invoiceRows]) => [
     invoiceNo,
-    Object.fromEntries(importedCottonHviFields.map(({ field, source, aggregation }) => [
-      field,
-      aggregateSupplierHviValue(invoiceRows, source, aggregation),
-    ])),
+    {
+      ...Object.fromEntries(importedCottonHviFields.map(({ field, source, aggregation }) => [
+        field,
+        aggregateSupplierHviValue(invoiceRows, source, aggregation),
+      ])),
+      no_of_container: new Set(
+        invoiceRows.map((row) => String(row.lot_no ?? "").trim()).filter(Boolean)
+      ).size,
+      original_stock: invoiceRows.some((row) => typeof row["no of bales"] === "number")
+        ? invoiceRows.reduce(
+          (total, row) => total + (typeof row["no of bales"] === "number" ? row["no of bales"] : 0),
+          0
+        )
+        : null,
+    },
   ]));
 }
 

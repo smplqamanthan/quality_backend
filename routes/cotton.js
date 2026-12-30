@@ -955,7 +955,7 @@ router.get("/indian-cotton-results/pending/:status", async (req, res) => {
   try {
     for await (const data of paginateSupabasePages((from, to) => supabase
         .from("indian_cotton_results")
-        .select(["BARGAINNO", "Category", "Category Type", "Arrival date", "Remark 2", ...fields].map((column) => `"${column}"`).join(","))
+        .select(["BARGAINNO", "Category", "Category Type", "Arrival date", "Godwn", "Remark 2", ...fields].map((column) => `"${column}"`).join(","))
         .range(from, to))) {
 
       for (const row of data) {
@@ -972,6 +972,7 @@ router.get("/indian-cotton-results/pending/:status", async (req, res) => {
             arrivalDate: isBlankIndianCottonValue(row["Arrival date"])
               ? null
               : String(row["Arrival date"]).slice(0, 10),
+            godownNo: isBlankIndianCottonValue(row.Godwn) ? "" : String(row.Godwn).trim(),
             missingFields
           });
         }

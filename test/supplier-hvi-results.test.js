@@ -52,6 +52,7 @@ test("rejects invalid, duplicate, or unsupported supplier HVI rows", () => {
 test("aggregates supplier HVI values by invoice for imported cotton details", () => {
   const supplierHviByInvoice = buildSupplierHviInvoiceLookup([
     {
+      lot_no: "LOT-1",
       "invoice no": " INV-1, INV-1, INV-2 ",
       "no of bales": 2,
       avg_mic: 3.5,
@@ -68,6 +69,7 @@ test("aggregates supplier HVI values by invoice for imported cotton details", ()
       plus_b_cv: 2,
     },
     {
+      lot_no: "LOT-2",
       "invoice no": "INV-1",
       "no of bales": 6,
       avg_mic: 4.1,
@@ -98,14 +100,20 @@ test("aggregates supplier HVI values by invoice for imported cotton details", ()
     max_b: 8.5,
     min_b: 6.5,
     b_cv_percent: 3.5,
+    no_of_container: 2,
+    original_stock: 8,
   });
   assert.equal(supplierHviByInvoice.get("INV-2").mic, 3.5);
+  assert.equal(supplierHviByInvoice.get("INV-2").no_of_container, 1);
+  assert.equal(supplierHviByInvoice.get("INV-2").original_stock, 2);
 
   const supplierHviWithoutBaleCounts = buildSupplierHviInvoiceLookup([
-    { "invoice no": "INV-3", "no of bales": 0, avg_mic: 3.1 },
-    { "invoice no": "INV-3", "no of bales": null, avg_mic: 3.5 },
+    { lot_no: "LOT-3", "invoice no": "INV-3", "no of bales": 0, avg_mic: 3.1 },
+    { lot_no: "LOT-4", "invoice no": "INV-3", "no of bales": null, avg_mic: 3.5 },
   ]);
   assert.equal(supplierHviWithoutBaleCounts.get("INV-3").mic, 3.3);
+  assert.equal(supplierHviWithoutBaleCounts.get("INV-3").no_of_container, 2);
+  assert.equal(supplierHviWithoutBaleCounts.get("INV-3").original_stock, 0);
 });
 
 test("normalizes lot planning updates and rejects invalid values", () => {
