@@ -19,6 +19,7 @@ import {
   buildIndianCottonBalesMismatchSummary,
   extractIndianCottonBargainNoFromPoCode
 } from "../utils/indian-cotton-bales-matching.js";
+import { buildIndianCottonTrashImportPlan } from "../utils/indian-cotton-trash-import.js";
 import { getIndianCottonTrackerPeriod } from "../utils/indian-cotton-tracker.js";
 import { paginateSupabasePages } from "../utils/supabase-pagination.js";
 import {
@@ -2357,7 +2358,7 @@ router.get("/weight-shortage-details/mismatches", async (_req, res) => {
       const batch = resultNumberVariants.slice(offset, offset + batchSize);
       const { data, error } = await supabase
         .from("indian_cotton_results")
-        .select('"BARGAINNO", "Original Stock", "Category", "Category Type"')
+        .select('"BARGAINNO", "Unit", "Original Stock", "Category", "Category Type"')
         .in("BARGAINNO", batch);
       if (error) throw error;
       resultRows.push(...data);
@@ -3512,6 +3513,113 @@ router.post("/indian-cotton-results/column-updater/upload", async (req, res) => 
       ? `Column updater stopped after updating ${updated} bargains and syncing ${arrivalUpdated} Cotton Arrival rows: ${err.message}`
       : err.message;
     res.status(500).json({ success: false, error });
+  }
+});
+
+router.post("/indian-cotton-results/trash-import", async (req, res) => {
+  const { rows } = req.body ?? {};
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return res.status(400).json({ success: false, error: "No Trash report rows provided." });
+  }
+  if (rows.length > 500) {
+    return res.status(400).json({ success: false, error: "A Trash report can contain up to 500 rows." });
+  }
+
+  let normalizedRows;
+  try {
+    normalizedRows = rows.map((row, index) => {
+      if (!row || typeof row !== "object" || Array.isArray(row)) {
+        throw new Error(`Row ${index + 1} must be an object.`);
+      }
+      const bargainNo = extractIndianCottonHviBargainNo(row.lotId);
+      if (!bargainNo) {
+        throw new Error(`Row ${index + 1}: Lot must contain a valid Indian Cotton BARGAINNO.`);
+      }
+      if (isBlankIndianCottonValue(row.trash)) {
+        throw new Error(`Row ${index + 1}: Trash % is required.`);
+      }
+      const trash = typeof row.trash === "number" ? row.trash : Number(String(row.trash).trim());
+      if (!Number.isFinite(trash)) {
+        throw new Error(`Row ${index + 1}: Trash % must be a valid number.`);
+      }
+      return { bargainNo: bargainNo.toUpperCase(), trash };
+    });
+  } catch (error) {
+    return res.status(400).json({ success: false, error: error.message });
+  }
+
+  const updatedBargains = [];
+  const concurrentChanges = [];
+  try {
+    const resultRows = [];
+    const resultNumberVariants = [...new Set(normalizedRows.flatMap((row) =>
+      indianCottonHviBargainNoVariants(row.bargainNo)
+    ))];
+    const batchSize = 200;
+    for (let offset = 0; offset < resultNumberVariants.length; offset += batchSize) {
+      const batch = resultNumberVariants.slice(offset, offset + batchSize);
+      const { data, error } = await supabase
+        .from("indian_cotton_results")
+        .select('"BARGAINNO", "TRASH%"')
+        .in("BARGAINNO", batch);
+      if (error) throw error;
+      resultRows.push(...data);
+    }
+
+    const plan = buildIndianCottonTrashImportPlan(normalizedRows, resultRows);
+    for (const update of plan.updates) {
+      let updateQuery = supabase
+        .from("indian_cotton_results")
+        .update({ "TRASH%": update.trash })
+        .eq("BARGAINNO", update.bargainNo);
+      updateQuery = update.expectedTrash === null || update.expectedTrash === undefined
+        ? updateQuery.is('"TRASH%"', null)
+        : updateQuery.eq('"TRASH%"', update.expectedTrash);
+      const { data, error } = await updateQuery.select('"BARGAINNO"');
+      if (error) throw error;
+      if (data.length > 1) {
+        throw new Error(`BARGAINNO "${update.bargainNo}" matched multiple rows while updating Trash %.`);
+      }
+      if (data.length === 1) {
+        updatedBargains.push(update.bargainNo);
+        continue;
+      }
+
+      const { data: currentRows, error: currentRowsError } = await supabase
+        .from("indian_cotton_results")
+        .select('"BARGAINNO", "TRASH%"')
+        .eq("BARGAINNO", update.bargainNo);
+      if (currentRowsError) throw currentRowsError;
+      if (currentRows.length === 1 && !isBlankIndianCottonValue(currentRows[0]["TRASH%"])) {
+        plan.existingEntries.push({
+          bargainNo: update.bargainNo,
+          trash: currentRows[0]["TRASH%"],
+        });
+      } else if (currentRows.length === 0) {
+        plan.notFound.push(update.bargainNo);
+      } else {
+        concurrentChanges.push(update.bargainNo);
+      }
+    }
+
+    res.json({
+      success: true,
+      updatedBargains,
+      existingEntries: plan.existingEntries,
+      notFound: plan.notFound,
+      ambiguousBargains: plan.ambiguousBargains,
+      duplicateUploadBargains: plan.duplicateUploadBargains,
+      concurrentChanges,
+    });
+  } catch (error) {
+    console.error("Indian cotton Trash report import failed:", error);
+    res.status(500).json({
+      success: false,
+      error: updatedBargains.length > 0
+        ? `Trash import stopped after updating ${updatedBargains.length} bargain(s): ${error.message}`
+        : error.message,
+      updatedBargains,
+    });
   }
 });
 

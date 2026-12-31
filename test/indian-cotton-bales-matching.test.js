@@ -31,6 +31,7 @@ test("aggregates bales by bargain and counts mismatches by category and type", (
         BARGAINNO: "27MH140160",
         Category: "Cotton",
         "Category Type": "Shankar",
+        Unit: "Unit A",
         "Original Stock": 6,
       },
     ],
@@ -46,6 +47,7 @@ test("aggregates bales by bargain and counts mismatches by category and type", (
       ignoredMismatches: [],
       mismatches: [{
         bargainNo: "27MH140160",
+        unit: "Unit A",
         originalStock: 6,
         noOfBales: 5,
       }],
@@ -82,11 +84,13 @@ test("excludes ignored mismatches from variety totals while returning them for r
     mismatchedBargains: 1,
     mismatches: [{
       bargainNo: "27MH140160",
+      unit: null,
       originalStock: 6,
       noOfBales: 5,
     }],
     ignoredMismatches: [{
       bargainNo: "26MH140147",
+      unit: null,
       originalStock: 9,
       noOfBales: 8,
     }],
@@ -96,13 +100,24 @@ test("excludes ignored mismatches from variety totals while returning them for r
 test("keeps a variety available to review when all its mismatches are ignored", () => {
   const summary = buildIndianCottonBalesMismatchSummary(
     [{ "PO CODE": "PO-026MH140147", "No of bales": 8 }],
-    [{ BARGAINNO: "26MH140147", Category: "Cotton", "Category Type": "Shankar", "Original Stock": 9 }],
+    [{
+      BARGAINNO: "26MH140147",
+      Category: "Cotton",
+      "Category Type": "Shankar",
+      Unit: "Unit B",
+      "Original Stock": 9,
+    }],
     ["26MH140147"],
   );
 
   assert.equal(summary.categories[0].mismatchedBargains, 0);
   assert.equal(summary.categories[0].checkedBargains, 0);
-  assert.equal(summary.categories[0].ignoredMismatches.length, 1);
+  assert.deepEqual(summary.categories[0].ignoredMismatches, [{
+    bargainNo: "26MH140147",
+    unit: "Unit B",
+    originalStock: 9,
+    noOfBales: 8,
+  }]);
 });
 
 test("skips a bargain when any of its weight shortage rows has an invalid bale count", () => {

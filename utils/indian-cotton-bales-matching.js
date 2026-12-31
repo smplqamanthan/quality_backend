@@ -196,6 +196,7 @@ export function buildIndianCottonBalesMismatchSummary(weightShortageRows, result
     else {
       const mismatch = {
         bargainNo: String(result.BARGAINNO).trim(),
+        unit: result.Unit ?? null,
         originalStock,
         noOfBales: bales,
       };
