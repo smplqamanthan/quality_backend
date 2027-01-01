@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildSupplierHviInvoiceLookup,
+  normalizeSupplierHviBulkLotPlanningUpdate,
+  normalizeSupplierHviLotPlanningUpload,
   normalizeSupplierHviLotPlanningUpdate,
   normalizeSupplierHviResults,
 } from "../utils/supplier-hvi-results.js";
@@ -139,4 +141,77 @@ test("normalizes lot planning updates and rejects invalid values", () => {
     issue_to_unit: "",
     product: "",
   }).error, /non-negative/);
+});
+
+test("normalizes bulk lot planning rows and rejects duplicate lots", () => {
+  assert.deepEqual(normalizeSupplierHviBulkLotPlanningUpdate({
+    invoice_no: " INV-1 ",
+    rows: [
+      {
+        lot_no: " LOT-1 ",
+        planned_stock: 125,
+        issue_to_unit: " Unit A ",
+        product: " Cotton ",
+      },
+      {
+        lot_no: "LOT-2",
+        planned_stock: 0,
+        issue_to_unit: "",
+        product: "",
+      },
+    ],
+  }), {
+    data: {
+      invoice_no: "INV-1",
+      rows: [
+        {
+          lot_no: "LOT-1",
+          planned_stock: 125,
+          issue_to_unit: "Unit A",
+          product: "Cotton",
+        },
+        {
+          lot_no: "LOT-2",
+          planned_stock: 0,
+          issue_to_unit: null,
+          product: null,
+        },
+      ],
+    },
+  });
+  assert.match(normalizeSupplierHviBulkLotPlanningUpdate({
+    invoice_no: "INV-1",
+    rows: [
+      { lot_no: "LOT-1", planned_stock: 1, issue_to_unit: "", product: "" },
+      { lot_no: " LOT-1 ", planned_stock: 2, issue_to_unit: "", product: "" },
+    ],
+  }).error, /appears more than once/);
+});
+
+test("normalizes lot planning upload rows and rejects duplicate invoice-lot pairs", () => {
+  assert.deepEqual(normalizeSupplierHviLotPlanningUpload({
+    rows: [{
+      invoice_no: " INV-1 ",
+      lot_no: " LOT-1 ",
+      planned_stock: 12,
+      issue_to_unit: " Unit A ",
+      product: " Cotton ",
+    }],
+  }), {
+    data: {
+      rows: [{
+        invoice_no: "INV-1",
+        lot_no: "LOT-1",
+        planned_stock: 12,
+        issue_to_unit: "Unit A",
+        product: "Cotton",
+      }],
+    },
+  });
+  assert.match(normalizeSupplierHviLotPlanningUpload({
+    rows: [
+      { invoice_no: "INV-1", lot_no: "LOT-1", planned_stock: 1, issue_to_unit: "", product: "" },
+      { invoice_no: " INV-1 ", lot_no: " LOT-1 ", planned_stock: 2, issue_to_unit: "", product: "" },
+    ],
+  }).error, /appears more than once/);
 });

@@ -185,3 +185,90 @@ export function normalizeSupplierHviLotPlanningUpdate(value) {
     },
   };
 }
+
+export function normalizeSupplierHviBulkLotPlanningUpdate(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { error: "Lot planning details must be an object." };
+  }
+
+  const invoiceNo = typeof value.invoice_no === "string" ? value.invoice_no.trim() : "";
+  if (!invoiceNo) return { error: "Invoice number is required." };
+  if (!Array.isArray(value.rows) || value.rows.length === 0) {
+    return { error: "At least one lot planning row is required." };
+  }
+
+  const seenLotNumbers = new Set();
+  const rows = [];
+  for (const [index, row] of value.rows.entries()) {
+    if (!row || typeof row !== "object" || Array.isArray(row)) {
+      return { error: `Row ${index + 1} must be an object.` };
+    }
+
+    const lotNo = typeof row.lot_no === "string" ? row.lot_no.trim() : "";
+    if (!lotNo) return { error: `Row ${index + 1}: lot number is required.` };
+    if (seenLotNumbers.has(lotNo)) {
+      return { error: `Lot "${lotNo}" appears more than once.` };
+    }
+    seenLotNumbers.add(lotNo);
+
+    if (typeof row.planned_stock !== "number" || !Number.isFinite(row.planned_stock) || row.planned_stock < 0) {
+      return { error: `Row ${index + 1}: planned stock must be a non-negative number.` };
+    }
+    if (typeof row.issue_to_unit !== "string" || typeof row.product !== "string") {
+      return { error: `Row ${index + 1}: Issue to Unit and Product must be text.` };
+    }
+
+    rows.push({
+      lot_no: lotNo,
+      planned_stock: row.planned_stock,
+      issue_to_unit: row.issue_to_unit.trim() || null,
+      product: row.product.trim() || null,
+    });
+  }
+
+  return { data: { invoice_no: invoiceNo, rows } };
+}
+
+export function normalizeSupplierHviLotPlanningUpload(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { error: "Lot planning upload must be an object." };
+  }
+  if (!Array.isArray(value.rows) || value.rows.length === 0) {
+    return { error: "At least one lot planning upload row is required." };
+  }
+
+  const seenInvoiceLots = new Set();
+  const rows = [];
+  for (const [index, row] of value.rows.entries()) {
+    if (!row || typeof row !== "object" || Array.isArray(row)) {
+      return { error: `Row ${index + 1} must be an object.` };
+    }
+
+    const invoiceNo = typeof row.invoice_no === "string" ? row.invoice_no.trim() : "";
+    const lotNo = typeof row.lot_no === "string" ? row.lot_no.trim() : "";
+    if (!invoiceNo) return { error: `Row ${index + 1}: invoice number is required.` };
+    if (!lotNo) return { error: `Row ${index + 1}: lot number is required.` };
+    const invoiceLotKey = JSON.stringify([invoiceNo, lotNo]);
+    if (seenInvoiceLots.has(invoiceLotKey)) {
+      return { error: `Row ${index + 1}: lot "${lotNo}" appears more than once for invoice "${invoiceNo}".` };
+    }
+    seenInvoiceLots.add(invoiceLotKey);
+
+    if (typeof row.planned_stock !== "number" || !Number.isFinite(row.planned_stock) || row.planned_stock < 0) {
+      return { error: `Row ${index + 1}: planned stock must be a non-negative number.` };
+    }
+    if (typeof row.issue_to_unit !== "string" || typeof row.product !== "string") {
+      return { error: `Row ${index + 1}: Issue to Unit and Product must be text.` };
+    }
+
+    rows.push({
+      invoice_no: invoiceNo,
+      lot_no: lotNo,
+      planned_stock: row.planned_stock,
+      issue_to_unit: row.issue_to_unit.trim() || null,
+      product: row.product.trim() || null,
+    });
+  }
+
+  return { data: { rows } };
+}

@@ -37,14 +37,15 @@ import {
   isIndianCottonRetest
 } from "../utils/indian-cotton-result-upload.js";
 import {
+  normalizeSupplierHviBulkLotPlanningUpdate,
+  normalizeSupplierHviLotPlanningUpload,
   normalizeSupplierHviLotPlanningUpdate,
   normalizeSupplierHviResults,
 } from "../utils/supplier-hvi-results.js";
-import { normalizeCottonGrade } from "../utils/cotton-grades.js";
+import { normalizeCottonGrade, normalizeCottonGradeParameter } from "../utils/cotton-grades.js";
 import { normalizeHviGradeDistributionRows } from "../utils/hvi-grade-distribution.js";
 
 const router = express.Router();
-
 const indianCottonColumns = [
   "BARGAINNO",
   "Category",
@@ -3861,7 +3862,13 @@ router.get("/cotton/grades", async (_req, res) => {
       .order("parameter", { ascending: true })
       .order("grade", { ascending: true });
     if (error) throw error;
-    res.json({ success: true, data });
+    res.json({
+      success: true,
+      data: data.map((grade) => ({
+        ...grade,
+        parameter: normalizeCottonGradeParameter(grade.parameter),
+      })),
+    });
   } catch (error) {
     console.error("Cotton grades fetch failed:", error);
     res.status(500).json({ success: false, error: error.message });
@@ -4401,6 +4408,75 @@ router.post("/cotton/supplier-hvi-results", async (req, res) => {
     });
   } catch (error) {
     console.error("Supplier HVI results update failed:", error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.put("/cotton/supplier-hvi-lot-planning/bulk", async (req, res) => {
+  const normalized = normalizeSupplierHviBulkLotPlanningUpdate(req.body);
+  if (normalized.error) {
+    return res.status(400).json({ success: false, error: normalized.error });
+  }
+
+  try {
+    const { data, error } = await supabase.rpc("update_supplier_hvi_lot_planning_bulk", {
+      p_invoice_no: normalized.data.invoice_no,
+      p_rows: normalized.data.rows,
+    });
+    if (error) throw error;
+    if (
+      !data ||
+      typeof data.lots_updated !== "number" ||
+      typeof data.supplier_rows_updated !== "number" ||
+      typeof data.imported_cotton_rows_updated !== "number"
+    ) {
+      throw new Error("Bulk lot planning synchronization returned invalid update counts.");
+    }
+
+    res.json({
+      success: true,
+      data: {
+        lotsUpdated: data.lots_updated,
+        supplierRowsUpdated: data.supplier_rows_updated,
+        importedCottonUpdated: data.imported_cotton_rows_updated,
+      },
+    });
+  } catch (error) {
+    console.error("Bulk supplier HVI lot planning update failed:", error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.post("/cotton/supplier-hvi-lot-planning/upload", async (req, res) => {
+  const normalized = normalizeSupplierHviLotPlanningUpload(req.body);
+  if (normalized.error) {
+    return res.status(400).json({ success: false, error: normalized.error });
+  }
+
+  try {
+    const { data, error } = await supabase.rpc("import_supplier_hvi_lot_planning", {
+      p_rows: normalized.data.rows,
+    });
+    if (error) throw error;
+    if (
+      !data ||
+      typeof data.rows_updated !== "number" ||
+      typeof data.supplier_rows_updated !== "number" ||
+      typeof data.imported_cotton_rows_updated !== "number"
+    ) {
+      throw new Error("Lot planning upload returned invalid update counts.");
+    }
+
+    res.json({
+      success: true,
+      data: {
+        rowsUpdated: data.rows_updated,
+        supplierRowsUpdated: data.supplier_rows_updated,
+        importedCottonUpdated: data.imported_cotton_rows_updated,
+      },
+    });
+  } catch (error) {
+    console.error("Supplier HVI lot planning upload failed:", error);
     res.status(500).json({ success: false, error: error.message });
   }
 });
